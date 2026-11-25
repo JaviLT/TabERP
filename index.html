@@ -6,15 +6,16 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; base-uri 'self'; form-action 'self'; object-src 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="robots" content="noindex, nofollow">
-<meta name="app-version" content="1.2.0">
+<meta name="app-version" content="1.3.0">
 <title>Tablero de proyectos — Equipo ERP</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=1.2.0">
+<link rel="stylesheet" href="styles.css?v=1.3.0">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
-<script src="config.js?v=1.2.0"></script>
+<script src="tema.js?v=1.3.0"></script>
+<script src="config.js?v=1.3.0"></script>
 </head>
 <body>
 <section class="login" id="login" hidden aria-labelledby="loginTitle">
@@ -66,6 +67,7 @@
     </div>
     <div class="top-actions">
       <span class="save-state" id="saveState" aria-live="polite"></span>
+      <button class="btn btn-sm btn-outline-light theme-btn" id="btnTheme" type="button"></button>
       <span class="user-box" id="userBox"></span>
       <button class="btn btn-sm btn-outline-light" id="btnUsers" type="button" hidden>Usuarios</button>
       <button class="btn btn-sm btn-outline-light" id="btnPwd" type="button" hidden>Contraseña</button>
@@ -93,6 +95,8 @@
       <select class="field-sm" id="fResp"><option value="">Todos los responsables</option></select>
       <label class="sr" for="fTipo">Tipo</label>
       <select class="field-sm" id="fTipo"><option value="">Todos los tipos</option></select>
+      <label class="sr" for="fDepto">Departamento</label>
+      <select class="field-sm" id="fDepto"><option value="">Todos los departamentos</option></select>
     </div>
   </div>
 
@@ -130,14 +134,12 @@
       <label class="full">Descripción
         <textarea name="descripcion" maxlength="2000" placeholder="Qué se busca resolver y para quién"></textarea>
       </label>
-      <label>Responsable
-        <input name="responsable" list="dlResp" maxlength="80" autocomplete="off">
-      </label>
+      <div class="full fld">
+        <span class="fld-l" id="fRespsLbl">Responsables</span>
+        <div id="fResps" aria-labelledby="fRespsLbl"></div>
+      </div>
       <label>Tipo
-        <input name="tipo" list="dlTipo" maxlength="60" autocomplete="off">
-      </label>
-      <label>Estado
-        <select name="estado"></select>
+        <input name="tipo" maxlength="60" autocomplete="off" data-combo="tipo">
       </label>
       <label>Prioridad
         <select name="prioridad">
@@ -145,6 +147,15 @@
           <option value="media" selected>Media</option>
           <option value="baja">Baja</option>
         </select>
+      </label>
+      <label>Se ve con
+        <input name="contactoNombre" maxlength="80" autocomplete="off" placeholder="Nombre de la persona">
+      </label>
+      <label>Departamento
+        <input name="contactoDepto" maxlength="60" autocomplete="off" data-combo="depto" placeholder="Ej. Recursos Humanos">
+      </label>
+      <label>Estado
+        <select name="estado"></select>
       </label>
       <label>Fecha de inicio
         <input name="fechaInicio" type="date">
@@ -219,7 +230,7 @@
     <div class="bk-head">
       <div>
         <h3>Subir archivos</h3>
-        <p>Jala el archivo hacia atrás, apunta con la línea punteada y suelta.</p>
+        <p>Cada archivo es un balón: jálalo hacia atrás, apunta con la línea punteada y suelta.</p>
         <div class="bk-actions">
           <button id="bk-btnBrowse" type="button">Explorar archivos</button>
           <button id="bk-btnShot" type="button">Lanzar por mí</button>
@@ -247,22 +258,11 @@
 
       <svg class="bk-traj" id="bk-traj" aria-hidden="true"></svg>
 
-      <div class="bk-ball" id="bk-ball"></div>
-
-      <div class="bk-file" id="bk-file">
-        <div class="bk-doc"><b id="bk-ext">+</b></div>
-        <div class="bk-name" id="bk-fname">Elige un archivo</div>
-      </div>
     </div>
 
     <p class="bk-msg" id="bk-msg" aria-live="polite"></p>
 
-    <div class="bk-dock" id="bk-dock">
-      <div class="bk-icon" aria-hidden="true">&#128196;</div>
-      <div><div class="bk-n" id="bk-dName"></div><div class="bk-z" id="bk-dSize"></div></div>
-      <div class="bk-prog"><span class="bk-z" id="bk-st">Subiendo</span><div class="bk-bar"><div class="bk-fill" id="bk-fill"></div></div></div>
-      <div class="bk-ok" id="bk-ok"><svg viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg></div>
-    </div>
+    <div class="bk-dock" id="bk-dock" aria-live="polite"></div>
 
     <input type="file" id="bk-input" multiple>
   </section>
@@ -278,10 +278,8 @@
   </div>
 </dialog>
 
-<datalist id="dlResp"></datalist>
-<datalist id="dlTipo"></datalist>
 
-<script src="canasta.js?v=1.2.0"></script>
-<script src="app.js?v=1.2.0"></script>
+<script src="canasta.js?v=1.3.0"></script>
+<script src="app.js?v=1.3.0"></script>
 </body>
 </html>

@@ -10,6 +10,7 @@ Tablero para registrar y seguir los proyectos del equipo: estados, módulos, fas
 | `styles.css` | Estilos (estándar de imagen Zubex) |
 | `app.js` | Lógica del tablero, inicio de sesión y conexión con Supabase |
 | `canasta.js` | Subida de archivos con la canasta de básquetbol |
+| `tema.js` | Aplica el modo día o noche guardado antes de mostrar la página |
 | `config.js` | URL del proyecto de Supabase, llave publicable y dominio interno de usuarios |
 
 ## Usuarios
@@ -22,7 +23,7 @@ Tablero para registrar y seguir los proyectos del equipo: estados, módulos, fas
 
 ## Adjuntos
 
-Cada proyecto tiene una sección **Adjuntos** con el botón **Adjuntar**, que abre la canasta: se elige o arrastra el archivo y se lanza a la canasta para subirlo (o con **Lanzar por mí**). Los archivos se guardan en un espacio privado de Supabase Storage, de máximo 20 MB cada uno, y solo el equipo puede verlos o descargarlos. Al eliminar un proyecto se borran también sus archivos.
+Cada proyecto tiene una sección **Adjuntos** con el botón **Adjuntar**, que abre la canasta: se eligen o arrastran uno o varios archivos, cada uno aparece como un balón en un lugar al azar, y se lanza a la canasta para subirlo (o todos con **Lanzar por mí**). Los archivos se guardan en un espacio privado de Supabase Storage, de máximo 20 MB cada uno, y solo el equipo puede verlos o descargarlos. Al eliminar un proyecto se borran también sus archivos.
 
 ## Seguridad
 
@@ -39,10 +40,11 @@ Sube los archivos modificados al repositorio; GitHub Pages publica los cambios e
 
 ## Versiones
 
-La versión aparece al pie del tablero y en la pantalla de inicio de sesión. Si dice "versiones distintas", el navegador mezcló archivos viejos y nuevos: sube los 6 archivos juntos y recarga con Ctrl + F5.
+La versión aparece al pie del tablero y en la pantalla de inicio de sesión. Si dice "versiones distintas", el navegador mezcló archivos viejos y nuevos: sube todos los archivos juntos y recarga con Ctrl + F5.
 
 | Versión | Cambios |
 |---|---|
+| 1.3.0 | Varios responsables elegidos de los usuarios, persona y departamento con quien se ve el proyecto, filtro por departamento, botón de modo día/noche, listas con el diseño del tablero y varios balones en la canasta |
 | 1.2.0 | Adjuntos por proyecto con la canasta de básquetbol (Supabase Storage) |
 | 1.1.1 | Número de versión visible y aviso si se mezclan archivos de versiones distintas |
 | 1.1.0 | Usuarios cortos, contraseñas temporales con cambio obligatorio y panel de usuarios |
