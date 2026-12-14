@@ -1,11 +1,20 @@
+/* =====================================================================
+   Tablero de proyectos — Equipo ERP (Zubex)                 versión 2.0.0
+   Estructura de este archivo:
+     1. Catálogos y utilidades
+     2. Cálculos (avance, fechas, atención, permisos)
+     3. Datos: carga, guardado con control de versiones, tiempo real
+     4. Notificaciones, ventanas emergentes y confirmaciones
+     5. Vistas del tablero (tablero, cronograma, indicadores)
+     6. Página de cada proyecto y sus ventanas emergentes
+     7. Papelera, usuarios, sesión y arranque
+   ===================================================================== */
 (function(){
-"use strict";
+'use strict';
 
-/* Versión del tablero: súbela en cada entrega (y en la etiqueta app-version de index.html) */
-const APP_VERSION='1.3.0';
-window.TABLERO_VERSION=APP_VERSION;
-
-/* ---------- Catálogos ---------- */
+/* ===================== 1. Catálogos y utilidades ===================== */
+const APP_VERSION='2.0.0';
+const CFG=Object.assign({diasEstancado:15,diasPapelera:30,dominioUsuarios:'tablero-erp.local'},window.TABLERO_CONFIG||{});
 const ESTADOS=[
   {k:'espera',l:'En espera',v:'--st-espera'},
   {k:'progreso',l:'En progreso',v:'--st-progreso'},
@@ -16,47 +25,46 @@ const EST=Object.fromEntries(ESTADOS.map(e=>[e.k,e]));
 const MOD_ESTADOS=ESTADOS.filter(e=>e.k!=='mejoras');
 const PRIO_L={alta:'Alta',media:'Media',baja:'Baja'};
 const PRIO_R={alta:0,media:1,baja:2};
-const FASE_L={pendiente:'Pendiente',curso:'En curso',hecha:'Hecha'};
-const FASE_NEXT={pendiente:'curso',curso:'hecha',hecha:'pendiente'};
-const FASE_C={pendiente:'--st-espera',curso:'--st-progreso',hecha:'--st-terminado'};
+const SEC_L={pendiente:'Pendiente',curso:'En curso',hecha:'Hecha'};
+const SEC_NEXT={pendiente:'curso',curso:'hecha',hecha:'pendiente'};
+const SEC_C={pendiente:'--sec-pend',curso:'--sec-curso',hecha:'--sec-hecha'};
 const TIPOS_BASE=['Automatización','Reporte','Aplicación','Portal','Mejora de proceso','Infraestructura'];
 const VIEWS=['tablero','cronograma','indicadores'];
 const DAY=86400000;
 const SIN_RESP='Sin responsable';
+const MAX_ADJ_MB=20,MAX_ADJ=MAX_ADJ_MB*1048576,BUCKET='adjuntos';
+const COLS='id,data,version,editores,eliminado_en,eliminado_por,creado_por,creado_en,actualizado_en,actualizado_por';
 
-/* ---------- Estado ---------- */
-const S={
-  projects:[], dbProjects:[], localProjects:[],
-  mode:'loading', loaded:false, demo:false,
-  view:'tablero', openId:null, editId:null, mejId:null,
-  f:{q:'',resp:'',tipo:'',depto:''},
-  canWrite:true, user:null, userId:null,
-  showDone:false, showPhases:true, detailDirty:false, closedMods:new Set()
-};
-let sb=null, channel=null, loadTimer=null, charts=[];
-const queues={};
-
-/* ---------- Utilidades ---------- */
 const $=s=>document.querySelector(s);
+const $$=(s,r)=>[...(r||document).querySelectorAll(s)];
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone=o=>JSON.parse(JSON.stringify(o));
 const uid=pre=>pre+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const cssv=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const arr=x=>Array.isArray(x)?x:[];
+const normTxt=t=>String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').trim().toLowerCase();
 function fade(hex,a){const m=/^#?([0-9a-f]{6})$/i.exec(hex||'');if(!m)return hex;const n=parseInt(m[1],16);return `rgba(${n>>16&255},${n>>8&255},${n&255},${a})`;}
 function parseD(s){if(!s||typeof s!=='string')return null;const a=s.split('-').map(Number);if(a.length!==3||a.some(isNaN))return null;return new Date(a[0],a[1]-1,a[2]);}
 function today(){const t=new Date();return new Date(t.getFullYear(),t.getMonth(),t.getDate());}
-const todayIso=()=>iso(today());
 function iso(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+const todayIso=()=>iso(today());
 function addDays(d,n){const x=new Date(d);x.setDate(x.getDate()+n);return x;}
 function fmtD(s){const d=parseD(s);if(!d)return '—';const o={day:'numeric',month:'short'};if(d.getFullYear()!==new Date().getFullYear())o.year='numeric';return d.toLocaleDateString('es-MX',o);}
+function fmtDL(s){const d=parseD(s);return d?d.toLocaleDateString('es-MX',{day:'numeric',month:'long',year:'numeric'}):'—';}
 function fmtDT(isoStr){const d=new Date(isoStr);if(isNaN(d))return '';return d.toLocaleDateString('es-MX',{day:'numeric',month:'short',year:'numeric'})+', '+d.toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'});}
 function ndays(a,b){return Math.max(0,Math.round((b-a)/DAY));}
 function nd(n){return `${n} ${n===1?'día':'días'}`;}
-const MAX_ADJ_MB=20,MAX_ADJ=MAX_ADJ_MB*1048576,BUCKET='adjuntos';
+function ago(isoStr){
+  const d=new Date(isoStr);if(isNaN(d))return '';
+  const n=Math.floor((Date.now()-d)/DAY);
+  if(n<=0)return 'hoy';if(n===1)return 'ayer';return `hace ${nd(n)}`;
+}
 function fmtSize(b){b=+b||0;return b>1048576?(b/1048576).toFixed(1)+' MB':Math.max(1,Math.round(b/1024))+' KB';}
 function extOf(n){const m=/\.([A-Za-z0-9]{1,5})$/.exec(n||'');return m?m[1].toUpperCase():'ARCH';}
-function safeName(n){return String(n||'archivo').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'').slice(-80)||'archivo';}
+function safeName(n){return String(n||'archivo').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'').slice(-80)||'archivo';}
+function maxIso(list){const ds=list.map(parseD).filter(Boolean);return ds.length?iso(new Date(Math.max(...ds))):'';}
+function minIso(list){const ds=list.map(parseD).filter(Boolean);return ds.length?iso(new Date(Math.min(...ds))):'';}
+function uniqVals(vals){return [...new Set(vals.map(v=>(v||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'es'));}
 function storageMsg(err){
   const m=(err&&(err.message||err.error))||'';
   if(/row-level security|unauthorized|permission/i.test(m))return 'no tienes permiso para manejar archivos';
@@ -65,11 +73,41 @@ function storageMsg(err){
   if(/fetch|network/i.test(m))return 'no hay conexión con Supabase';
   return m||'error desconocido';
 }
-function maxIso(list){const ds=list.map(parseD).filter(Boolean);return ds.length?iso(new Date(Math.max(...ds))):'';}
-function minIso(list){const ds=list.map(parseD).filter(Boolean);return ds.length?iso(new Date(Math.min(...ds))):'';}
-function estadoOf(o){return EST[o.estado]?o.estado:'espera';}
-function getP(id){return S.projects.find(p=>p.id===id);}
+const ICON={
+  edit:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+  plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  chev:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+  back:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
+  sun:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  moon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
+  key:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L21 2M16 7l3 3M14 9l2 2"/></svg>',
+  users:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-5-6.7"/></svg>',
+  trash:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
+  out:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>',
+  lock:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
+};
+
+/* ===================== Estado ===================== */
+const S={
+  rows:new Map(),          // id → {id,p,version,editores,eliminado_en,…}
+  loaded:false,
+  userId:null,userName:'',isAdmin:false,
+  team:[],                 // [{id,usuario,nombre}]
+  route:{name:'board',view:'tablero',id:null},
+  lastBoard:'tablero',
+  f:{q:'',resp:'',tipo:'',depto:'',sit:''},
+  tlOpen:new Set(),        // proyectos abiertos en el cronograma
+  tlModOpen:new Set(),     // módulos abiertos en el cronograma
+  modOpen:new Set(),       // módulos abiertos en la página del proyecto
+  hist:{id:null,rows:[],limit:30,loading:false,error:''},
+  adjProjectId:null
+};
+let sb=null,channel=null,charts=[],loadTimer=null;
+
+/* ===================== 2. Cálculos ===================== */
+function estadoOf(o){return EST[o&&o.estado]?o.estado:'espera';}
 const mods=p=>arr(p.modulos);
+const getMod=(p,mid)=>mods(p).find(m=>m.id===mid);
 const modDone=m=>estadoOf(m)==='terminado';
 function closedP(p){const e=estadoOf(p);return e==='terminado'||(e==='mejoras'&&!!parseD(p.fechaCierre));}
 const openMej=p=>arr(p.mejoras).filter(m=>!m.cierre);
@@ -80,19 +118,25 @@ function units(p){
   return u;
 }
 function progress(p){if(closedP(p))return 100;const u=units(p);return u.length?Math.round(u.filter(Boolean).length/u.length*100):0;}
-function allPhases(p){return arr(p.fases).concat(...mods(p).map(m=>arr(m.fases)));}
-/* ---------- Responsables (usuarios del tablero) ---------- */
-let TEAM=[]; // [{id,usuario,nombre}] desde la función lista_equipo()
-const normTxt=t=>String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
-function teamName(id){const t=TEAM.find(x=>x.id===id);return t?(t.nombre||t.usuario):null;}
+function allSecs(p){return arr(p.fases).concat(...mods(p).map(m=>arr(m.fases)));}
+function fasesRef(p,scope){
+  if(scope){const m=getMod(p,scope);if(!m)return null;if(!Array.isArray(m.fases))m.fases=[];return m.fases;}
+  if(!Array.isArray(p.fases))p.fases=[];return p.fases;
+}
+function ageText(o,closed){
+  const s=parseD(o.fechaInicio),c=parseD(o.fechaCierre);
+  if(closed&&c)return s?`Cerrado ${fmtD(o.fechaCierre)}, ${nd(ndays(s,c))}`:`Cerrado ${fmtD(o.fechaCierre)}`;
+  if(!s)return 'Sin iniciar';
+  const n=ndays(s,today());return n===0?'Inició hoy':`Lleva ${nd(n)}`;
+}
+function monthKey(d){return d.getFullYear()*12+d.getMonth();}
+
+/* Responsables */
+function teamName(id){const t=S.team.find(x=>x.id===id);return t?(t.nombre||t.usuario):null;}
 function matchTeam(txt){
   const n=normTxt(txt);if(!n)return null;
-  return TEAM.find(t=>normTxt(t.nombre)===n||normTxt(t.usuario)===n)
-      ||TEAM.find(t=>normTxt((t.nombre||'').split(/\s+/)[0])===n)||null;
+  return S.team.find(t=>normTxt(t.nombre)===n||normTxt(t.usuario)===n)||S.team.find(t=>normTxt((t.nombre||'').split(/\s+/)[0])===n)||null;
 }
-/* Lista de responsables [{id,nombre,legacy}] de un proyecto o módulo.
-   Los proyectos viejos con responsable escrito a mano se asignan al usuario cuyo nombre coincida;
-   si no coincide ninguno, se muestran como texto ("sin usuario"). */
 function resps(o){
   if(!o)return [];
   if(Array.isArray(o.responsables))return o.responsables.filter(r=>r&&r.id).map(r=>({id:r.id,nombre:teamName(r.id)||r.nombre||'Usuario',legacy:String(r.id).startsWith('txt:')}));
@@ -101,31 +145,24 @@ function resps(o){
   return [t?{id:t.id,nombre:t.nombre||t.usuario}:{id:'txt:'+normTxt(txt),nombre:txt,legacy:true}];
 }
 function setResps(o,list){o.responsables=list.map(r=>({id:r.id,nombre:r.nombre}));delete o.responsable;}
-function respNames(o){return resps(o).map(r=>r.nombre);}
+function respText(o,fallback){const n=resps(o).map(r=>r.nombre);return n.length?n.join(', '):(fallback||'');}
 function effResps(p,m){const r=m?resps(m):[];return r.length?r:resps(p);}
-function respText(o,fallback){const n=respNames(o);return n.length?n.join(', '):(fallback||'');}
 function contactoTxt(p){const c=p.contacto||{};return [c.nombre,c.departamento?`(${c.departamento})`:''].filter(Boolean).join(' ');}
 function deptoOf(p){return ((p.contacto&&p.contacto.departamento)||'').trim();}
 function fullName(p,m){return m?`${p.nombre||'Sin nombre'} › ${m.nombre||'Módulo'}`:(p.nombre||'Sin nombre');}
-/* Texto de tiempo: abierto crece día con día; cerrado muestra la duración final */
-function ageText(o,closed){
-  const s=parseD(o.fechaInicio),c=parseD(o.fechaCierre);
-  if(closed&&c)return s?`Cerrado ${fmtD(o.fechaCierre)}, ${nd(ndays(s,c))}`:`Cerrado ${fmtD(o.fechaCierre)}`;
-  if(!s)return 'Sin iniciar';
-  const n=ndays(s,today());return n===0?'Inició hoy':`Lleva ${nd(n)}`;
-}
-function workItems(list){
-  const out=[];
-  list.forEach(p=>{
-    const ms=mods(p);
-    const push=(m,estado)=>{const rs=effResps(p,m);(rs.length?rs.map(r=>r.nombre):[SIN_RESP]).forEach(resp=>out.push({p,m,estado,resp,name:fullName(p,m)}));};
-    if(ms.length)ms.forEach(m=>push(m,closedP(p)?estadoOf(p):estadoOf(m)));
-    else push(null,estadoOf(p));
-  });
-  return out;
-}
+function userNameOf(id){return teamName(id)||(id&&id===S.userId?S.userName:'')||'Otra persona';}
 
-/* ---------- Reglas de fechas automáticas ---------- */
+/* Atención: bloqueados, sin movimiento y cierre tentativo vencido */
+function sinMovDias(r){const t=new Date(r.actualizado_en||r.p.actualizado||Date.now());return Math.floor((Date.now()-t)/DAY);}
+function isBlocked(p){return !closedP(p)&&!!(p.bloqueo&&p.bloqueo.activo);}
+function isStale(r){const e=estadoOf(r.p);return (e==='progreso'||(e==='mejoras'&&openMej(r.p).length>0))&&sinMovDias(r)>=CFG.diasEstancado;}
+function tentVencida(p){const t=parseD(p.fechaTentativa);return !closedP(p)&&!!t&&t<today();}
+function needsAttention(r){return isBlocked(r.p)||isStale(r)||tentVencida(r.p);}
+
+/* Permisos: responsables del proyecto o de sus módulos, quien lo creó y administradores */
+function canEdit(r){return !!r&&!r.eliminado_en&&!!S.userId&&(S.isAdmin||arr(r.editores).includes(S.userId));}
+
+/* Reglas de fechas automáticas */
 function setEstado(o,e){
   if(!EST[e]||o.estado===e)return;
   const prev=o.estado,t=todayIso();
@@ -133,9 +170,10 @@ function setEstado(o,e){
   o.historial=arr(o.historial).concat({estado:e,fecha:new Date().toISOString()}).slice(-40);
   if(e==='progreso'&&!o.fechaInicio)o.fechaInicio=t;
   if(e==='terminado'){
-    if(!(prev==='mejoras'&&o.fechaCierre))o.fechaCierre=t;   // al cerrar una mejora se conserva el cierre original
+    if(!(prev==='mejoras'&&o.fechaCierre))o.fechaCierre=t;
     if(!o.fechaInicio)o.fechaInicio=o.fechaCierre;
     arr(o.mejoras).forEach(m=>{if(!m.cierre)m.cierre=t;});
+    if(o.bloqueo&&o.bloqueo.activo)endBlock(o,'Se terminó el proyecto');
   }else if(e!=='mejoras'){
     delete o.fechaCierre;
   }
@@ -158,71 +196,160 @@ function syncModule(m){
     m.estado='progreso';
   }
 }
-function cyclePhase(p,scope,i){
-  const fs=fasesRef(p,scope);const f=fs&&fs[i];if(!f)return false;
-  const t=todayIso(),next=FASE_NEXT[f.estado]||'curso';
-  f.estado=next;
-  if(next==='curso'){if(!f.inicio)f.inicio=t;f.fin='';}
-  else if(next==='hecha'){if(!f.inicio)f.inicio=t;f.fin=t;}
+function setSecState(p,scope,sid,state,dates){
+  const fs=fasesRef(p,scope);const f=fs&&fs.find(x=>x.id===sid);if(!f)return false;
+  const t=todayIso();
+  f.estado=state;
+  if(state==='curso'){f.inicio=(dates&&dates.inicio)||f.inicio||t;f.fin='';}
+  else if(state==='hecha'){f.inicio=(dates&&dates.inicio)||f.inicio||t;f.fin=(dates&&dates.fin)||f.fin||t;}
   else{f.inicio='';f.fin='';}
   if(scope)syncModule(getMod(p,scope));
-  if(next!=='pendiente')touchStart(p);
+  if(state!=='pendiente')touchStart(p);
 }
 function lastDoneDate(p){
-  return maxIso([...allPhases(p).map(f=>f.fin),...mods(p).map(m=>m.fechaCierre)].filter(d=>parseD(d)&&parseD(d)<=today()));
+  return maxIso([...allSecs(p).map(f=>f.fin),...mods(p).map(m=>m.fechaCierre)].filter(d=>parseD(d)&&parseD(d)<=today()));
+}
+function endBlock(p,resolucion){
+  if(!p.bloqueo||!p.bloqueo.activo)return;
+  p.bloqueos=arr(p.bloqueos).concat(Object.assign({},p.bloqueo,{activo:false,hasta:todayIso(),resolucion:resolucion||'',cerradoPor:S.userId||'',cerradoPorNombre:S.userName||''})).slice(-50);
+  p.bloqueo=null;
+}
+function stamp(){return {fecha:new Date().toISOString(),autor:S.userId||'',autorNombre:S.userName||''};}
+
+/* ===================== 3. Datos ===================== */
+function rowOf(id){return S.rows.get(id)||null;}
+function liveRows(){return [...S.rows.values()].filter(r=>!r.eliminado_en);}
+function trashRows(){return [...S.rows.values()].filter(r=>r.eliminado_en);}
+function applyRow(row){
+  if(!row||!row.id)return;
+  const prev=S.rows.get(row.id);
+  if(prev&&prev.version>row.version)return;          // llegó tarde una versión vieja
+  S.rows.set(row.id,Object.assign({},row,{p:Object.assign({},row.data||{},{id:row.id})}));
+}
+function dataOf(p){const d=clone(p);delete d.id;return d;}
+function isNetErr(e){return !!e&&(e.name==='TypeError'||/fetch|network|failed to/i.test(e.message||''));}
+function errText(e){
+  const m=(e&&e.message)||'';
+  if((e&&e.code)==='42501'||/permission|row-level|papelera|administrador/i.test(m))return m&&!/row-level|permission denied/i.test(m)?m:'No tienes permiso para hacer este cambio.';
+  if(/jwt|token/i.test(m))return 'Tu sesión expiró. Vuelve a iniciar sesión.';
+  if(/proyectos_tamano|23514/.test(m+(e&&e.code)))return 'El proyecto es demasiado grande para guardarse. Elimina notas o archivos antiguos.';
+  if(isNetErr(e))return 'No hay conexión con Supabase. Revisa tu internet e inténtalo otra vez.';
+  return m||'Error desconocido.';
 }
 
-/* ---------- Datos: tienda compartida, local o ejemplo ---------- */
-function setSave(t){$('#saveState').textContent=t||'';}
-function enqueue(id,fn){const prev=queues[id]||Promise.resolve();const next=prev.catch(()=>{}).then(fn);queues[id]=next;return next;}
-function upsertMem(p){const i=S.projects.findIndex(x=>x.id===p.id);if(i>=0)S.projects[i]=p;else S.projects.push(p);}
-function persistLocal(){}
-async function writeWithRetry(fn){
-  try{return await fn();}
-  catch(e){if(isNetErr(e)){await new Promise(r=>setTimeout(r,600+Math.random()*900));return fn();}throw e;}
-}
-function writeError(e){
-  const code=e&&e.code,msg=(e&&e.message)||'';
-  if(code==='42501'||/row-level security|permission/i.test(msg)){
-    notice('perm','warn','No tienes permiso para guardar. Tu usuario debe estar dado de alta en el equipo; pide acceso al administrador.');setSave('Sin guardar');
-  }else if(code==='PGRST301'||code==='PGRST303'||/jwt/i.test(msg)){
-    notice('ses','warn','Tu sesión expiró y el último cambio no se guardó. Vuelve a iniciar sesión.',[{label:'Iniciar sesión',fn:()=>sb.auth.signOut()}]);setSave('Sin guardar');
-  }else if(code==='23514'){
-    notice('quota','warn','El proyecto es demasiado grande para guardarse. Elimina notas o fases antiguas.');setSave('Sin guardar');
-  }else{
-    notice('err','warn','No se pudo guardar el último cambio. Revisa tu conexión e inténtalo otra vez.');setSave('Sin guardar');
+/* Guarda un cambio aplicando fn sobre la versión más reciente del proyecto.
+   Si otra persona guardó antes, se vuelve a aplicar fn sobre lo suyo (se combinan),
+   y si la ventana editaba los mismos datos, se pregunta antes de pisarlos. */
+async function mutate(id,fn,opts){
+  opts=opts||{};
+  let row=rowOf(id);
+  if(!row){toast('Este proyecto ya no existe.','err');return false;}
+  if(!canEdit(row)){toast('Solo los responsables del proyecto y los administradores pueden editarlo.','err');return false;}
+  let otro=null,asked=false;
+  const checkConflict=async()=>{
+    // ¿Alguien más cambió, desde que se abrió la ventana, los mismos datos que ella edita?
+    if(asked||!opts.conflict||row.actualizado_por===S.userId)return true;
+    const campos=opts.conflict(row.p);
+    if(!campos||!campos.length)return true;
+    asked=true;otro=userNameOf(row.actualizado_por);render();
+    const ok=await confirmAsk(`${otro} cambió ${campos.join(', ')} de este proyecto mientras lo editabas. ¿Guardar tus cambios encima de los suyos?`,
+      'Guardar los míos',{cancel:`Conservar los de ${otro}`});
+    if(!ok)toast(`Se conservaron los cambios de ${otro}.`,'info');
+    return ok;
+  };
+  for(let intento=0;intento<4;intento++){
+    if(!await checkConflict())return false;
+    const p=clone(row.p);
+    if(fn(p)===false)return false;
+    p.actualizado=new Date().toISOString();
+    const before=row;
+    S.rows.set(id,Object.assign({},row,{p}));render();      // se ve al instante
+    let res;
+    try{res=await sb.from('proyectos').update({data:dataOf(p)}).eq('id',id).eq('version',row.version).select(COLS);}
+    catch(e){res={error:e};}
+    if(res.error){S.rows.set(id,before);render();toast('No se pudo guardar: '+errText(res.error),'err');return false;}
+    if(res.data&&res.data.length){
+      applyRow(res.data[0]);render();
+      if(S.route.name==='project'&&S.route.id===id)loadHistory(id,true);
+      if(opts.toast!==false)toast((opts.toast||'Guardado con éxito')+(otro?`. También se conservaron los cambios de ${otro}`:''));
+      return true;
+    }
+    // 0 filas: alguien guardó antes o ya no hay permiso
+    const cur=await sb.from('proyectos').select(COLS).eq('id',id).maybeSingle();
+    if(cur.error||!cur.data){S.rows.set(id,before);render();toast(cur.error?'No se pudo guardar: '+errText(cur.error):'Este proyecto ya no existe.','err');return false;}
+    applyRow(cur.data);row=rowOf(id);
+    if(cur.data.version===before.version||!canEdit(row)){render();toast('Solo los responsables del proyecto y los administradores pueden editarlo.','err');return false;}
+    otro=userNameOf(cur.data.actualizado_por);
   }
+  render();toast('No se pudo guardar porque el proyecto cambió varias veces seguidas. Inténtalo de nuevo.','err');
+  return false;
 }
-async function saveProject(p){
-  p.actualizado=new Date().toISOString();
-  if(S.demo){upsertMem(p);render();return;}
-  if(S.mode==='db'){
-    upsertMem(p);render();setSave('Guardando…');
-    try{await enqueue(p.id,()=>writeWithRetry(()=>sbSave(p)));setSave('Guardado');clearNotice('err');}
-    catch(e){writeError(e);}
-  }else{upsertMem(p);persistLocal();render();setSave('Guardado en este navegador');}
-}
-async function removeProject(id){
-  {const i=S.projects.findIndex(p=>p.id===id);if(i>=0)S.projects.splice(i,1);}
-  if(S.demo){render();return;}
-  if(S.mode==='db'){
-    render();setSave('Guardando…');
-    try{await enqueue(id,()=>writeWithRetry(()=>sbDelete(id)));setSave('Guardado');}
-    catch(e){writeError(e);}
-  }else{persistLocal();render();}
-}
-function editProject(id,fn){const cur=getP(id);if(!cur||!S.canWrite)return;const p=clone(cur);if(fn(p)===false)return;saveProject(p);}
-function getMod(p,mid){return mods(p).find(m=>m.id===mid);}
-function fasesRef(p,scope){
-  if(scope){const m=getMod(p,scope);if(!m)return null;if(!Array.isArray(m.fases))m.fases=[];return m.fases;}
-  if(!Array.isArray(p.fases))p.fases=[];return p.fases;
+/* Compara los campos que una ventana editaba contra lo que hay ahora en el servidor */
+function changedFields(base,latest,fields){
+  return fields.filter(([k,label,get])=>{const g=get||(o=>o[k]);return JSON.stringify(g(base)??null)!==JSON.stringify(g(latest)??null);}).map(f=>f[1]);
 }
 
-/* ---------- Avisos ---------- */
+async function createProject(p){
+  const {data,error}=await sb.from('proyectos').insert({id:p.id,data:dataOf(p)}).select(COLS).single();
+  if(error){toast('No se pudo crear el proyecto: '+errText(error),'err');return false;}
+  applyRow(data);toast('Proyecto creado');
+  go('proyecto/'+p.id);
+  return true;
+}
+async function setTrash(id,toTrash){
+  const {data,error}=await sb.from('proyectos').update({eliminado_en:toTrash?new Date().toISOString():null}).eq('id',id).select(COLS);
+  if(error||!data||!data.length){toast('No se pudo '+(toTrash?'enviar a la papelera':'restaurar')+': '+errText(error||{message:'sin permiso'}),'err');return false;}
+  applyRow(data[0]);render();
+  toast(toTrash?'Proyecto enviado a la papelera':'Proyecto restaurado');
+  return true;
+}
+async function purgeProject(id,quiet){
+  const r=rowOf(id);if(!r)return false;
+  const rutas=arr(r.p.adjuntos).map(a=>a.ruta).filter(Boolean);
+  if(rutas.length){const {error}=await sb.storage.from(BUCKET).remove(rutas);if(error&&!quiet){toast('No se pudieron borrar los archivos: '+storageMsg(error),'err');return false;}}
+  const {error}=await sb.from('proyectos').delete().eq('id',id);
+  if(error){if(!quiet)toast('No se pudo eliminar: '+errText(error),'err');return false;}
+  S.rows.delete(id);render();
+  if(!quiet)toast('Proyecto eliminado definitivamente');
+  return true;
+}
+async function loadAll(){
+  const {data,error}=await sb.from('proyectos').select(COLS).order('creado_en',{ascending:true});
+  if(error)throw error;
+  S.rows.clear();(data||[]).forEach(applyRow);
+}
+async function refreshTeam(){
+  try{const {data,error}=await sb.rpc('lista_equipo');if(!error&&Array.isArray(data))S.team=data.map(r=>({id:r.user_id,usuario:r.usuario,nombre:r.nombre}));}catch(e){}
+}
+function subscribe(){
+  channel=sb.channel('proyectos-cambios')
+    .on('postgres_changes',{event:'*',schema:'public',table:'proyectos'},payload=>{
+      if(payload.eventType==='DELETE'){const id=payload.old&&payload.old.id;if(id)S.rows.delete(id);}
+      else if(payload.new&&payload.new.id)applyRow(payload.new);
+      render();
+      if(S.route.name==='project'&&payload.new&&payload.new.id===S.route.id)loadHistory(S.route.id,true);
+    })
+    .subscribe(status=>{
+      if(status==='SUBSCRIBED')clearNotice('rt');
+      else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')notice('rt','warn','Sin actualización en vivo: recarga la página para ver los cambios de los demás.');
+    });
+}
+
+/* ===================== 4. Notificaciones y ventanas ===================== */
+function toast(msg,kind){
+  const box=$('#toasts');
+  const t=document.createElement('div');
+  t.className='toast '+(kind||'ok');t.setAttribute('role',kind==='err'?'alert':'status');
+  t.innerHTML=`<span class="toast-ico" aria-hidden="true">${kind==='err'?'!':kind==='info'?'i':'✓'}</span><span></span>`;
+  t.lastChild.textContent=msg;
+  box.appendChild(t);
+  while(box.children.length>3)box.firstChild.remove();
+  requestAnimationFrame(()=>t.classList.add('in'));
+  setTimeout(()=>{t.classList.remove('in');setTimeout(()=>t.remove(),300);},kind==='err'?6000:3200);
+}
 const NOTICES={};
 function notice(key,kind,text,actions){NOTICES[key]={kind,text,actions:actions||[]};renderNotices();}
 function clearNotice(key){if(NOTICES[key]){delete NOTICES[key];renderNotices();}}
-function flash(key,text){notice(key,'info',text);setTimeout(()=>clearNotice(key),7000);}
 function renderNotices(){
   const box=$('#notices');box.innerHTML='';
   Object.values(NOTICES).forEach(n=>{
@@ -233,47 +360,113 @@ function renderNotices(){
   });
 }
 
-/* ---------- Filtros ---------- */
+/* Ventana emergente genérica: todas las acciones de agregar o editar pasan por aquí */
+let MD=null;
+function modal(o){
+  const dlg=$('#modal'),form=$('#mdForm');
+  if(dlg.open)dlg.close();
+  MD=o;
+  $('#mdTitle').textContent=o.title;
+  $('#mdSub').textContent=o.sub||'';$('#mdSub').hidden=!o.sub;
+  $('#mdBody').innerHTML=o.body;
+  $('#mdErr').hidden=true;
+  $('#mdOk').textContent=o.ok||'Guardar';$('#mdOk').disabled=false;
+  const dz=$('#mdDanger');dz.hidden=!o.danger;if(o.danger)dz.textContent=o.danger.label;
+  dlg.classList.toggle('wide',!!o.wide);
+  $$('select',form).forEach(Listas.enhanceSelect);
+  if(o.onOpen)o.onOpen(form);
+  dlg.showModal();
+  const first=form.querySelector('[autofocus]')||form.querySelector('#mdBody input:not([type=hidden]):not([type=checkbox]),#mdBody textarea');
+  if(first)setTimeout(()=>first.focus(),30);
+}
+function modalErr(msg,field){$('#mdErr').textContent=msg;$('#mdErr').hidden=false;if(field&&field.focus)field.focus();}
+function closeModal(){const d=$('#modal');if(d.open)d.close();MD=null;}
+function bindModal(){
+  const dlg=$('#modal'),form=$('#mdForm');
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();if(!MD)return;
+    const cur=MD;$('#mdErr').hidden=true;
+    const btn=$('#mdOk');btn.disabled=true;
+    let r;try{r=await cur.onSubmit(form);}catch(x){r=false;modalErr(x.message||String(x));}
+    btn.disabled=false;
+    if(r!==false&&MD===cur)closeModal();
+  });
+  $('#mdCancel').addEventListener('click',closeModal);
+  $('#mdX').addEventListener('click',closeModal);
+  $('#mdDanger').addEventListener('click',async()=>{if(MD&&MD.danger){const fn=MD.danger.fn;const r=await fn();if(r!==false)closeModal();}});
+  dlg.addEventListener('close',()=>{Listas.close();MD=null;});
+}
+function confirmAsk(msg,yes,o){
+  o=o||{};
+  return new Promise(res=>{
+    const d=$('#confirmDlg');$('#cMsg').textContent=msg;
+    $('#cYes').textContent=yes||'Aceptar';$('#cNo').textContent=o.cancel||'Cancelar';
+    $('#cYes').className='btn '+(o.danger?'btn-danger-solid':'btn-primary');
+    let done=false;
+    const fin=v=>{if(done)return;done=true;d.close();res(v);};
+    $('#cYes').onclick=()=>fin(true);$('#cNo').onclick=()=>fin(false);
+    d.onclose=()=>fin(false);
+    d.showModal();
+  });
+}
+
+/* Campos reutilizables de las ventanas */
+const F={
+  text:(name,label,val,o)=>`<label class="${(o&&o.full)?'full':''}">${esc(label)}${o&&o.hint?` <span class="hint">${esc(o.hint)}</span>`:''}<input name="${name}" value="${esc(val||'')}" maxlength="${(o&&o.max)||120}"${o&&o.ph?` placeholder="${esc(o.ph)}"`:''}${o&&o.combo?` data-combo="${o.combo}"`:''}${o&&o.auto?' autofocus':''}></label>`,
+  area:(name,label,val,o)=>`<label class="full">${esc(label)}${o&&o.hint?` <span class="hint">${esc(o.hint)}</span>`:''}<textarea name="${name}" maxlength="${(o&&o.max)||2000}"${o&&o.ph?` placeholder="${esc(o.ph).replace(/&amp;#10;/g,'&#10;')}"`:''}${o&&o.auto?' autofocus':''}>${esc(val||'')}</textarea></label>`,
+  date:(name,label,val,o)=>`<label${o&&o.id?` id="${o.id}"`:''}${o&&o.hidden?' hidden':''}>${esc(label)}<input type="date" name="${name}" value="${esc(val||'')}"${o&&o.max?` max="${o.max}"`:''}>${o&&o.hint?`<span class="hint">${esc(o.hint)}</span>`:''}</label>`,
+  select:(name,label,opts,val)=>`<label>${esc(label)}<select name="${name}">${opts.map(([v,l])=>`<option value="${esc(v)}"${v===val?' selected':''}>${esc(l)}</option>`).join('')}</select></label>`,
+  people:(id,label)=>`<div class="full fld"><span class="fld-l">${esc(label)}</span><div id="${id}"></div></div>`
+};
+function mountPeople(box,initial,onChange,o){
+  return Listas.mountPicker(box,initial,onChange,Object.assign({gente:()=>S.team,placeholder:'Elegir responsables'},o||{}));
+}
+function allPeople(){
+  const m=new Map(S.team.map(t=>[t.id,t.nombre||t.usuario]));
+  liveRows().forEach(r=>[...resps(r.p),...mods(r.p).flatMap(x=>resps(x))].forEach(x=>{if(!m.has(x.id))m.set(x.id,x.nombre);}));
+  return [...m.entries()].map(([id,nombre])=>({id,nombre})).sort((a,b)=>a.nombre.localeCompare(b.nombre,'es'));
+}
+function allDeptos(){return uniqVals(liveRows().map(r=>deptoOf(r.p)).concat(liveRows().map(r=>r.p.bloqueo&&r.p.bloqueo.espera)));}
+function allTipos(){return uniqVals([...TIPOS_BASE,...liveRows().map(r=>r.p.tipo)]);}
+
+/* ===================== 5. Vistas del tablero ===================== */
 function filtered(){
-  const q=S.f.q.trim().toLowerCase();
-  return S.projects.filter(p=>{
-    if(S.f.resp){const ids=[...resps(p),...mods(p).flatMap(m=>resps(m))].map(r=>r.id);if(!ids.includes(S.f.resp))return false;}
-    if(S.f.depto&&deptoOf(p)!==S.f.depto)return false;
+  const q=normTxt(S.f.q);
+  return liveRows().filter(r=>{
+    const p=r.p;
+    if(S.f.resp){const ids=[...resps(p),...mods(p).flatMap(m=>resps(m))].map(x=>x.id);if(!ids.includes(S.f.resp))return false;}
     if(S.f.tipo&&(p.tipo||'')!==S.f.tipo)return false;
-    if(q){const h=[p.nombre,p.descripcion,respText(p),p.tipo,contactoTxt(p),...mods(p).map(m=>m.nombre+' '+respText(m)),...arr(p.mejoras).map(m=>m.descripcion)].join(' ').toLowerCase();if(!h.includes(q))return false;}
+    if(S.f.depto&&deptoOf(p)!==S.f.depto)return false;
+    if(S.f.sit==='atencion'&&!needsAttention(r))return false;
+    if(S.f.sit==='bloqueado'&&!isBlocked(p))return false;
+    if(S.f.sit==='estancado'&&!isStale(r))return false;
+    if(S.f.sit==='vencido'&&!tentVencida(p))return false;
+    if(q){const h=normTxt([p.nombre,p.descripcion,respText(p),p.tipo,contactoTxt(p),...mods(p).map(m=>m.nombre+' '+respText(m)),...arr(p.mejoras).map(m=>m.descripcion)].join(' '));if(!h.includes(q))return false;}
     return true;
   });
 }
-function uniqVals(vals){return [...new Set(vals.map(v=>(v||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'es'));}
-function allPeople(){
-  const m=new Map(TEAM.map(t=>[t.id,t.nombre||t.usuario]));
-  S.projects.forEach(p=>[...resps(p),...mods(p).flatMap(x=>resps(x))].forEach(r=>{if(!m.has(r.id))m.set(r.id,r.nombre);}));
-  return [...m.entries()].map(([id,nombre])=>({id,nombre})).sort((a,b)=>a.nombre.localeCompare(b.nombre,'es'));
-}
-function allDeptos(){return uniqVals(S.projects.map(deptoOf));}
 function renderFilterOptions(){
   const fill=(sel,pairs,label,cur)=>{
     const s=$(sel);const html=`<option value="">${label}</option>`+pairs.map(([v,l])=>`<option value="${esc(v)}">${esc(l)}</option>`).join('');
     if(s.dataset.h!==html){s.innerHTML=html;s.dataset.h=html;}
-    s.value=cur;enhanceSelect(s);
+    s.value=cur;Listas.enhanceSelect(s);
   };
-  const people=allPeople(),tipos=uniqVals(S.projects.map(p=>p.tipo)),deptos=allDeptos();
+  const people=allPeople(),tipos=uniqVals(liveRows().map(r=>r.p.tipo)),deptos=uniqVals(liveRows().map(r=>deptoOf(r.p)));
   if(S.f.resp&&!people.some(x=>x.id===S.f.resp))S.f.resp='';
   if(S.f.tipo&&!tipos.includes(S.f.tipo))S.f.tipo='';
   if(S.f.depto&&!deptos.includes(S.f.depto))S.f.depto='';
   fill('#fResp',people.map(x=>[x.id,x.nombre]),'Todos los responsables',S.f.resp);
   fill('#fTipo',tipos.map(v=>[v,v]),'Todos los tipos',S.f.tipo);
   fill('#fDepto',deptos.map(v=>[v,v]),'Todos los departamentos',S.f.depto);
+  $('#fSit').value=S.f.sit;Listas.enhanceSelect($('#fSit'));
 }
 
-/* ---------- KPIs ---------- */
-function monthKey(d){return d.getFullYear()*12+d.getMonth();}
 function renderKPIs(list){
-  const by=k=>list.filter(p=>estadoOf(p)===k);
+  const ps=list.map(r=>r.p);
+  const by=k=>ps.filter(p=>estadoOf(p)===k);
   const prog=by('progreso'),esp=by('espera'),mej=by('mejoras');
-  const activos=prog.length+esp.length;
   const avg=prog.length?Math.round(prog.reduce((a,p)=>a+progress(p),0)/prog.length):0;
-  const closed=list.filter(p=>closedP(p)&&parseD(p.fechaCierre));
+  const closed=ps.filter(p=>closedP(p)&&parseD(p.fechaCierre));
   const now=monthKey(today());
   const closedIn=m=>closed.filter(p=>monthKey(parseD(p.fechaCierre))===m).length;
   const tAct=closedIn(now),tAnt=closedIn(now-1),delta=tAct-tAnt;
@@ -282,106 +475,129 @@ function renderKPIs(list){
   const openM=mej.reduce((a,p)=>a+openMej(p).length,0);
   const modsAct=[...prog,...esp].reduce((a,p)=>a+mods(p).filter(m=>!modDone(m)).length,0);
   const altas=a=>a.filter(p=>p.prioridad==='alta').length;
+  const att=list.filter(needsAttention),nb=list.filter(r=>isBlocked(r.p)).length,ns=list.filter(isStale).length,nv=list.filter(r=>tentVencida(r.p)).length;
   const deltaTxt=delta===0?'<b>sin cambio</b>':`<b class="${delta>0?'up':'down'}">${delta>0?'+':'−'}${Math.abs(delta)}</b>`;
-  const k=(title,val,ctx,color)=>`<article class="kpi" style="--k:var(${color})"><h2>${title}</h2><div class="val">${val}</div><div class="ctx">${ctx}</div></article>`;
+  const k=(title,val,ctx,color,o)=>`<article class="kpi${o&&o.alert?' k-alert':''}${o&&o.btn?' kpi-btn':''}" style="--k:var(${color})"${o&&o.btn?` data-sit="${o.btn}" role="button" tabindex="0" aria-pressed="${S.f.sit===o.btn}" title="Ver solo los que requieren atención"`:''}><h2>${title}</h2><div class="val">${val}</div><div class="ctx">${ctx}</div></article>`;
   $('#kpis').innerHTML=
-    k('Proyectos activos',activos,modsAct?`<b>${modsAct}</b> ${modsAct===1?'módulo abierto':'módulos abiertos'}, de ${list.length} proyectos`:`de ${list.length} en total`,'--brand')+
+    k('Proyectos activos',prog.length+esp.length,modsAct?`<b>${modsAct}</b> ${modsAct===1?'módulo abierto':'módulos abiertos'}, de ${list.length} proyectos`:`de ${list.length} en total`,'--brand-ui')+
     k('En progreso',prog.length,`Avance promedio <b>${avg}%</b>`,'--st-progreso')+
     k('En espera',esp.length,altas(esp)?`<b>${altas(esp)}</b> de prioridad alta`:'Por arrancar','--st-espera')+
     k('Terminados este mes',tAct,`Mes anterior ${tAnt} → ${tAct}, ${deltaTxt}`,'--st-terminado')+
     k('En mejora',mej.length,openM?`<b>${openM}</b> ${openM===1?'mejora abierta':'mejoras abiertas'}`:'Ninguna abierta','--st-mejoras')+
-    k('Duración promedio',avgDur===null?'—':`${avgDur}<small>${avgDur===1?'día':'días'}</small>`,durs.length?`Inicio a cierre, ${durs.length} ${durs.length===1?'proyecto':'proyectos'}`:'Aún no hay proyectos cerrados','--brand');
+    k('Requieren atención',att.length,att.length?[nb&&`${nb} ${nb===1?'bloqueado':'bloqueados'}`,ns&&`${ns} sin movimiento`,nv&&`${nv} con cierre vencido`].filter(Boolean).join(', '):'Todo en orden','--bad',{alert:att.length>0,btn:'atencion'})+
+    k('Duración promedio',avgDur===null?'—':`${avgDur}<small>${avgDur===1?'día':'días'}</small>`,durs.length?`Inicio a cierre, ${durs.length} ${durs.length===1?'proyecto':'proyectos'}`:'Aún no hay proyectos cerrados','--brand-ui');
 }
 
-/* ---------- Vista: tablero ---------- */
+/* ---------- Tablero ---------- */
 function sortCards(a,b){
-  const pa=PRIO_R[a.prioridad]??1,pb=PRIO_R[b.prioridad]??1;if(pa!==pb)return pa-pb;
-  const da=parseD(a.fechaInicio),db=parseD(b.fechaInicio);if(da&&db)return da-db;if(da)return -1;if(db)return 1;
-  return (a.nombre||'').localeCompare(b.nombre||'','es');
+  const aa=needsAttention(a)?0:1,ab=needsAttention(b)?0:1;if(aa!==ab)return aa-ab;
+  const pa=PRIO_R[a.p.prioridad]??1,pb=PRIO_R[b.p.prioridad]??1;if(pa!==pb)return pa-pb;
+  const da=parseD(a.p.fechaTentativa),db=parseD(b.p.fechaTentativa);if(da&&db)return da-db;if(da)return -1;if(db)return 1;
+  return (a.p.nombre||'').localeCompare(b.p.nombre||'','es');
 }
-function cardHTML(p){
-  const e=EST[estadoOf(p)],pr=progress(p),ph=allPhases(p),ms=mods(p),om=openMej(p);
-  const left=estadoOf(p)==='mejoras'&&om.length?`Mejora desde ${fmtD(minIso(om.map(m=>m.inicio)))}`:ageText(p,closedP(p));
+function badgesHTML(r){
+  const p=r.p,b=[];
+  if(isBlocked(p))b.push(`<span class="badge bad" title="${esc(p.bloqueo.motivo||'')}">${ICON.lock}Bloqueado${p.bloqueo.espera?': esperando a '+esc(p.bloqueo.espera):''}</span>`);
+  if(isStale(r))b.push(`<span class="badge bad-o">Sin movimiento ${nd(sinMovDias(r))}</span>`);
+  if(tentVencida(p))b.push(`<span class="badge bad-o">Cierre tentativo vencido (${esc(fmtD(p.fechaTentativa))})</span>`);
+  return b.length?`<div class="badges">${b.join('')}</div>`:'';
+}
+function cardHTML(r){
+  const p=r.p,e=EST[estadoOf(p)],pr=progress(p),ss=allSecs(p),ms=mods(p),om=openMej(p);
+  const left=estadoOf(p)==='mejoras'&&om.length?`Mejora desde ${fmtD(minIso(om.map(m=>m.inicio)))}`:
+    (!closedP(p)&&p.fechaTentativa&&!tentVencida(p)?`Cierre tentativo ${fmtD(p.fechaTentativa)}`:ageText(p,closedP(p)));
   const modList=ms.length?`<ul class="mods">${ms.slice(0,4).map(m=>`<li style="--c:var(${EST[estadoOf(m)].v})" title="${esc(m.nombre)}: ${EST[estadoOf(m)].l}"><span class="dot"></span><span class="mn">${esc(m.nombre)}</span><span>${modProgress(m)}%</span></li>`).join('')}${ms.length>4?`<li class="more">${ms.length-4} más</li>`:''}</ul>`:'';
-  const right=estadoOf(p)==='mejoras'?`${om.length} ${om.length===1?'mejora abierta':'mejoras abiertas'}`:(ms.length?`${ms.length} ${ms.length===1?'módulo':'módulos'}`:(ph.length?`${ph.filter(x=>x.estado==='hecha').length}/${ph.length} fases`:'Sin fases'));
-  return `<article class="card" tabindex="0" data-id="${esc(p.id)}" ${S.canWrite?'draggable="true"':''} style="--c:var(${e.v})" aria-label="${esc(p.nombre)}, ${e.l}, avance ${pr}%">
+  const right=estadoOf(p)==='mejoras'?`${om.length} ${om.length===1?'mejora abierta':'mejoras abiertas'}`:(ms.length?`${ms.length} ${ms.length===1?'módulo':'módulos'}`:(ss.length?`${ss.filter(x=>x.estado==='hecha').length}/${ss.length} secciones`:'Sin secciones'));
+  const drag=canEdit(r)?' draggable="true"':'';
+  return `<a class="card${needsAttention(r)?' att':''}" href="#proyecto/${encodeURIComponent(p.id)}" data-id="${esc(p.id)}"${drag} style="--c:var(${e.v})" aria-label="${esc(p.nombre)}, ${e.l}, avance ${pr}%">
     <div class="card-top"><h4>${esc(p.nombre||'Sin nombre')}</h4><span class="prio prio-${esc(PRIO_L[p.prioridad]?p.prioridad:'media')}">${PRIO_L[p.prioridad]||'Media'}</span></div>
-    <div class="who"><span>${esc(respText(p,'Sin responsable'))}</span>${p.tipo?`<span>${esc(p.tipo)}</span>`:''}</div>
+    <div class="who"><span>${esc(respText(p,SIN_RESP))}</span>${p.tipo?`<span>${esc(p.tipo)}</span>`:''}</div>
     ${contactoTxt(p)?`<div class="with">Con ${esc(contactoTxt(p))}</div>`:''}
+    ${badgesHTML(r)}
     <div class="prog"><div class="bar"><i style="width:${pr}%"></i></div><span>${pr}%</span></div>
     ${modList}
     <div class="card-foot"><span>${esc(left)}</span><span>${right}</span></div>
-  </article>`;
+  </a>`;
 }
 function renderBoard(list){
   $('#view').innerHTML=`<div class="board-scroll"><div class="board">${ESTADOS.map(e=>{
-    const items=list.filter(p=>estadoOf(p)===e.k).sort(sortCards);
-    const emptyTxt=!S.canWrite?'Sin proyectos':(e.k==='mejoras'?'Arrastra aquí un proyecto terminado para registrarle una mejora':'Arrastra un proyecto aquí');
+    const items=list.filter(r=>estadoOf(r.p)===e.k).sort(sortCards);
+    const emptyTxt=e.k==='mejoras'?'Arrastra aquí un proyecto terminado para registrarle una mejora':'Arrastra un proyecto aquí';
     return `<section class="col" data-estado="${e.k}" style="--c:var(${e.v})" aria-label="${e.l}">
       <div class="col-head"><h3>${e.l}</h3><span class="count">${items.length}</span></div>
       <div class="col-body">${items.map(cardHTML).join('')||`<div class="col-empty">${emptyTxt}</div>`}</div>
     </section>`;}).join('')}</div></div>`;
 }
 
-/* ---------- Vista: cronograma ---------- */
+/* ---------- Cronograma: proyectos contraídos, flecha para ver módulos y secciones ---------- */
+function spanSeg(s,e,c,o){return Object.assign({s,e,c},o||{});}
 function projectSegments(p,t){
   const s=parseD(p.fechaInicio),c=parseD(p.fechaCierre),segs=[],marks=[];
   if(closedP(p)&&c){
-    segs.push({s,e:c,c:'--st-terminado',label:nd(ndays(s,c)),title:`${p.nombre}: del ${fmtD(p.fechaInicio)} al ${fmtD(p.fechaCierre)} (${nd(ndays(s,c))})`});
+    segs.push(spanSeg(s,c,'--st-terminado',{label:nd(ndays(s,c)),title:`${p.nombre}: del ${fmtD(p.fechaInicio)} al ${fmtD(p.fechaCierre)} (${nd(ndays(s,c))})`}));
     let cur=c;
     arr(p.mejoras).filter(m=>parseD(m.inicio)).sort((a,b)=>parseD(a.inicio)-parseD(b.inicio)).forEach(m=>{
       const ms=parseD(m.inicio),me=parseD(m.cierre)||t;
-      if(ms>cur)segs.push({s:cur,e:ms,c:'--st-mejoras',gap:true,title:`${p.nombre}: cerrado, antes de la mejora`});
-      segs.push({s:ms,e:me,c:'--st-mejoras',mark:true,open:!m.cierre,label:nd(ndays(ms,me)),title:`Mejora: ${m.descripcion} (desde ${fmtD(m.inicio)}${m.cierre?', cerrada el '+fmtD(m.cierre):', abierta'})`});
-      marks.push({d:ms,title:`Inicio de mejora (${fmtD(m.inicio)}): ${m.descripcion}`});
+      if(ms>cur)segs.push(spanSeg(cur,ms,'--st-mejoras',{gap:true,title:`${p.nombre}: cerrado, antes de la mejora`}));
+      segs.push(spanSeg(ms,me,'--st-mejoras',{mark:true,open:!m.cierre,label:nd(ndays(ms,me)),title:`Mejora: ${m.descripcion} (desde ${fmtD(m.inicio)}${m.cierre?', cerrada el '+fmtD(m.cierre):', abierta'})`}));
+      marks.push({d:ms,cls:'tl-mark',title:`Inicio de mejora (${fmtD(m.inicio)}): ${m.descripcion}`});
       if(me>cur)cur=me;
     });
   }else{
-    segs.push({s,e:t,c:estadoOf(p)==='espera'?'--st-espera':'--st-progreso',open:true,label:nd(ndays(s,t)),title:`${p.nombre}: desde ${fmtD(p.fechaInicio)}, en curso (${nd(ndays(s,t))})`});
+    segs.push(spanSeg(s,t,isBlocked(p)?'--bad':(estadoOf(p)==='espera'?'--st-espera':'--st-progreso'),{open:true,label:nd(ndays(s,t)),title:`${p.nombre}: desde ${fmtD(p.fechaInicio)}, en curso (${nd(ndays(s,t))})${isBlocked(p)?'. Bloqueado: '+p.bloqueo.motivo:''}`}));
+    const ft=parseD(p.fechaTentativa);
+    if(ft)marks.push({d:ft,cls:'tl-tent'+(ft<t?' late':''),title:`Cierre tentativo: ${fmtD(p.fechaTentativa)}`});
   }
   return {segs,marks};
 }
+function secRows(fases,p,deep,t){
+  return arr(fases).filter(f=>f.estado!=='pendiente'&&parseD(f.inicio)).sort((a,b)=>parseD(a.inicio)-parseD(b.inicio)).map(f=>{
+    const s=parseD(f.inicio),done=f.estado==='hecha'&&parseD(f.fin),e=done?parseD(f.fin):t;
+    return {cls:'ph'+(deep?' deep':''),p,label:f.nombre,title:f.nombre,
+      segs:[spanSeg(s,e,done?'--sec-hecha':'--sec-curso',{open:!done,title:`Sección ${f.nombre}: desde ${fmtD(f.inicio)}${done?' hasta '+fmtD(f.fin):', en curso'} (${nd(ndays(s,e))})`})],marks:[]};
+  });
+}
 function renderTimeline(list){
   const t=today();
-  const pool=list.filter(p=>S.showDone||estadoOf(p)!=='terminado');
-  const started=pool.filter(p=>parseD(p.fechaInicio)).sort((a,b)=>parseD(a.fechaInicio)-parseD(b.fechaInicio));
-  const notStarted=pool.filter(p=>!parseD(p.fechaInicio));
+  const showDone=!!S.tlShowDone;
+  const pool=list.filter(r=>showDone||estadoOf(r.p)!=='terminado');
+  const started=pool.filter(r=>parseD(r.p.fechaInicio)).sort((a,b)=>parseD(a.p.fechaInicio)-parseD(b.p.fechaInicio));
+  const notStarted=pool.filter(r=>!parseD(r.p.fechaInicio));
   const legend=`<div class="legend">
     <span><i style="--c:var(--st-progreso)"></i>En curso</span>
     <span><i style="--c:var(--st-terminado)"></i>Terminado</span>
     <span><i style="--c:var(--st-mejoras)"></i>Mejora</span>
+    <span><i style="--c:var(--bad)"></i>Bloqueado</span>
     <span><i class="gap-i"></i>Cerrado, antes de la mejora</span>
     <span><i class="dia"></i>Inicio de mejora</span>
+    <span><i class="tent-i"></i>Cierre tentativo</span>
     <span><i style="--c:var(--bad);width:2px"></i>Hoy</span></div>`;
+  const allOpen=started.length&&started.every(r=>S.tlOpen.has(r.p.id));
   let html=`<div class="panel"><div class="panel-head"><h3>Cronograma</h3>
-    <label class="check"><input type="checkbox" id="tlPhases" ${S.showPhases?'checked':''}> Mostrar fases</label>
-    <label class="check"><input type="checkbox" id="tlDone" ${S.showDone?'checked':''}> Incluir terminados</label></div>${legend}`;
+    <button type="button" class="btn btn-sm" id="tlAll">${allOpen?'Contraer todo':'Expandir todo'}</button>
+    <label class="check"><input type="checkbox" id="tlDone" ${showDone?'checked':''}> Incluir terminados</label></div>${legend}`;
   if(!started.length){
-    html+=`<p class="q" style="margin-top:14px">Ningún proyecto ha arrancado todavía. Las barras aparecen cuando un proyecto pasa a En progreso o se avanza su primera fase.</p>`;
+    html+=`<p class="q" style="margin-top:14px">Ningún proyecto ha arrancado todavía. Las barras aparecen cuando un proyecto pasa a En progreso o se avanza su primera sección.</p>`;
   }else{
     const rows=[];
-    const phaseRows=(fases,p,deep)=>{
-      if(!S.showPhases)return;
-      arr(fases).filter(f=>f.estado!=='pendiente'&&parseD(f.inicio)).sort((a,b)=>parseD(a.inicio)-parseD(b.inicio)).forEach(f=>{
-        const s=parseD(f.inicio),done=f.estado==='hecha'&&parseD(f.fin),e=done?parseD(f.fin):t;
-        rows.push({cls:'ph'+(deep?' deep':''),p,label:f.nombre,title:f.nombre,
-          segs:[{s,e,c:done?'--st-terminado':'--st-progreso',open:!done,title:`Fase ${f.nombre}: desde ${fmtD(f.inicio)}${done?' hasta '+fmtD(f.fin):', en curso'} (${nd(ndays(s,e))})`}],marks:[]});
-      });
-    };
-    started.forEach(p=>{
-      const {segs,marks}=projectSegments(p,t);
-      const om=openMej(p);
+    started.forEach(r=>{
+      const p=r.p,{segs,marks}=projectSegments(p,t),om=openMej(p);
+      const kids=mods(p).filter(m=>parseD(m.fechaInicio)).length+arr(p.fases).filter(f=>f.estado!=='pendiente'&&parseD(f.inicio)).length;
+      const open=S.tlOpen.has(p.id);
       const sub=`${respText(p,SIN_RESP)} — ${estadoOf(p)==='mejoras'&&om.length?'Mejora desde '+fmtD(minIso(om.map(m=>m.inicio))):ageText(p,closedP(p))}`;
-      rows.push({cls:'',p,label:p.nombre||'Sin nombre',title:fullName(p),sub,segs,marks});
-      phaseRows(p.fases,p,false);
+      rows.push({cls:'proj'+(isBlocked(p)?' blocked':''),p,label:p.nombre||'Sin nombre',title:fullName(p),sub,segs,marks,toggle:kids?{key:p.id,open,kind:'p',n:kids}:null});
+      if(!open)return;
+      rows.push(...secRows(p.fases,p,false,t));
       mods(p).filter(m=>parseD(m.fechaInicio)).sort((a,b)=>parseD(a.fechaInicio)-parseD(b.fechaInicio)).forEach(m=>{
         const ms=parseD(m.fechaInicio),mc=modDone(m)&&parseD(m.fechaCierre),me=mc||t;
+        const mk=p.id+'/'+m.id,mOpen=S.tlModOpen.has(mk),nsec=arr(m.fases).filter(f=>f.estado!=='pendiente'&&parseD(f.inicio)).length;
         rows.push({cls:'sub',p,label:m.nombre,title:fullName(p,m),sub:[respText(m),ageText(m,modDone(m))].filter(Boolean).join(' — '),
-          segs:[{s:ms,e:me,c:mc?'--st-terminado':'--st-progreso',open:!mc,label:nd(ndays(ms,me)),title:`${fullName(p,m)}: desde ${fmtD(m.fechaInicio)}${mc?' hasta '+fmtD(m.fechaCierre):', en curso'} (${nd(ndays(ms,me))})`}],marks:[]});
-        phaseRows(m.fases,p,true);
+          segs:[spanSeg(ms,me,mc?'--st-terminado':'--st-progreso',{open:!mc,label:nd(ndays(ms,me)),title:`${fullName(p,m)}: desde ${fmtD(m.fechaInicio)}${mc?' hasta '+fmtD(m.fechaCierre):', en curso'} (${nd(ndays(ms,me))})`})],marks:[],
+          toggle:nsec?{key:mk,open:mOpen,kind:'m',n:nsec}:null});
+        if(mOpen)rows.push(...secRows(m.fases,p,true,t));
       });
     });
-    const all=rows.flatMap(r=>r.segs.flatMap(x=>[x.s,x.e]));
+    const all=rows.flatMap(r=>r.segs.flatMap(x=>[x.s,x.e]).concat(r.marks.map(m=>m.d)));
     let min=new Date(Math.min(t,...all)),max=new Date(Math.max(t,...all));
     min=new Date(min.getFullYear(),min.getMonth(),1);max=new Date(max.getFullYear(),max.getMonth()+1,1);
     const total=max-min,pos=d=>((d-min)/total*100);
@@ -392,24 +608,36 @@ function renderTimeline(list){
     const segHTML=(r,x)=>{
       const l=pos(x.s),w=Math.max(pos(x.e)-l,0.5);
       if(x.gap)return `<span class="seg gap" style="--c:var(${x.c});left:${l}%;width:${w}%" title="${esc(x.title)}"></span>`;
-      return `<button type="button" class="seg${x.open?' open':''}${x.mark?' marked':''}" data-open="${esc(r.p.id)}" style="--c:var(${x.c});left:${l}%;width:${w}%" title="${esc(x.title)}">${x.label&&w>=6?`<span>${esc(x.label)}</span>`:''}</button>`;
+      return `<a class="seg${x.open?' open':''}${x.mark?' marked':''}" href="#proyecto/${encodeURIComponent(r.p.id)}" style="--c:var(${x.c});left:${l}%;width:${w}%" title="${esc(x.title)}">${x.label&&w>=6?`<span>${esc(x.label)}</span>`:''}</a>`;
     };
+    const tog=r=>r.toggle?`<button type="button" class="tl-tog${r.toggle.open?' open':''}" data-tog="${esc(r.toggle.key)}" data-kind="${r.toggle.kind}" aria-expanded="${r.toggle.open}" aria-label="${r.toggle.open?'Ocultar':'Mostrar'} ${r.toggle.kind==='p'?'módulos y secciones':'secciones'} de ${esc(r.label)} (${r.toggle.n})">${ICON.chev}</button>`:'<span class="tl-tog-sp"></span>';
     html+=`<div class="tl-scroll" style="margin-top:10px"><div class="tl" style="--today:${pos(t)}%">
       <div class="tl-row head"><div class="tl-label"></div><div class="tl-track">${months.map(m=>`<span class="tl-month" style="left:${pos(m)}%">${esc(mLabel(m))}</span>`).join('')}<span class="tl-today" style="left:${pos(t)}%">Hoy</span></div></div>
-      ${rows.map(r=>`<div class="tl-row ${r.cls}"><div class="tl-label"><button type="button" data-open="${esc(r.p.id)}" title="${esc(r.title)}">${esc(r.label)}</button>${r.sub!==undefined?`<small>${esc(r.sub)||'&nbsp;'}</small>`:''}</div>
-        <div class="tl-track">${grid}${r.segs.map(x=>segHTML(r,x)).join('')}${r.marks.map(m=>`<span class="tl-mark" style="left:${pos(m.d)}%" title="${esc(m.title)}"></span>`).join('')}</div></div>`).join('')}
+      ${rows.map(r=>`<div class="tl-row ${r.cls}"><div class="tl-label">${r.cls.startsWith('ph')?'':tog(r)}<div class="tl-lbl-txt"><a href="#proyecto/${encodeURIComponent(r.p.id)}" title="${esc(r.title)}">${esc(r.label)}</a>${r.sub!==undefined?`<small>${esc(r.sub)||'&nbsp;'}</small>`:''}</div></div>
+        <div class="tl-track">${grid}${r.segs.map(x=>segHTML(r,x)).join('')}${r.marks.map(m=>`<span class="${m.cls}" style="left:${pos(m.d)}%" title="${esc(m.title)}"></span>`).join('')}</div></div>`).join('')}
     </div></div>`;
   }
-  if(notStarted.length)html+=`<p class="nodates">Sin iniciar: ${notStarted.map(p=>`<button type="button" data-open="${esc(p.id)}">${esc(p.nombre||'Sin nombre')}</button>`).join(', ')}</p>`;
+  if(notStarted.length)html+=`<p class="nodates">Sin iniciar: ${notStarted.map(r=>`<a href="#proyecto/${encodeURIComponent(r.p.id)}">${esc(r.p.nombre||'Sin nombre')}</a>`).join(', ')}</p>`;
   html+='</div>';
   $('#view').innerHTML=html;
 }
 
-/* ---------- Vista: indicadores ---------- */
+/* ---------- Indicadores ---------- */
 function destroyCharts(){charts.forEach(c=>{try{c.destroy();}catch(e){}});charts=[];}
 function nameList(names){const max=8;const l=names.slice(0,max);if(names.length>max)l.push(`y ${names.length-max} más`);return l.map(n=>'• '+n);}
-function renderCharts(list){
+function workItems(list){
+  const out=[];
+  list.forEach(p=>{
+    const ms=mods(p);
+    const push=(m,estado)=>{const rs=effResps(p,m);(rs.length?rs.map(r=>r.nombre):[SIN_RESP]).forEach(resp=>out.push({p,m,estado,resp,name:fullName(p,m)}));};
+    if(ms.length)ms.forEach(m=>push(m,closedP(p)?estadoOf(p):estadoOf(m)));
+    else push(null,estadoOf(p));
+  });
+  return out;
+}
+function renderCharts(rowsList){
   destroyCharts();
+  const list=rowsList.map(r=>r.p);
   const v=$('#view');
   if(typeof Chart==='undefined'){v.innerHTML='<div class="empty"><h3>No se pudieron cargar las gráficas</h3><p>La librería de gráficas no respondió. Revisa tu conexión y recarga la página.</p></div>';return;}
   const withMods=list.filter(p=>mods(p).length).sort((a,b)=>(a.nombre||'').localeCompare(b.nombre||'','es'));
@@ -417,13 +645,14 @@ function renderCharts(list){
     <div class="panel"><div class="panel-head"><h3>Proyectos por estado</h3></div><p class="q">¿Dónde está la carga del equipo hoy? Pasa el cursor para ver qué proyectos son.</p><div class="chart-box"><canvas id="c1" aria-label="Proyectos por estado" role="img"></canvas></div></div>
     <div class="panel"><div class="panel-head"><h3>Proyectos terminados por mes</h3></div><p class="q">Últimos 6 meses, según su fecha de cierre (los que hoy están en mejora cuentan en su mes original).</p><div class="chart-box"><canvas id="c2" aria-label="Terminados por mes" role="img"></canvas></div></div>
     <div class="panel"><div class="panel-head"><h3>Carga por responsable</h3></div><p class="q">Cada módulo cuenta por separado. Pasa el cursor para ver cuáles son.</p><div class="chart-box"><canvas id="c3" aria-label="Carga por responsable" role="img"></canvas></div></div>
-    <div class="panel"><div class="panel-head"><h3>Módulos por proyecto</h3></div><p class="q">Estado de los módulos de cada proyecto que los tiene.</p>${withMods.length?'<div class="chart-box"><canvas id="c5" aria-label="Módulos por proyecto" role="img"></canvas></div>':'<p style="color:var(--muted);font-size:14px;margin:30px 0">Ningún proyecto tiene módulos todavía. Agrégalos desde el detalle de un proyecto.</p>'}</div>
+    <div class="panel"><div class="panel-head"><h3>Módulos por proyecto</h3></div><p class="q">Estado de los módulos de cada proyecto que los tiene.</p>${withMods.length?'<div class="chart-box"><canvas id="c5" aria-label="Módulos por proyecto" role="img"></canvas></div>':'<p style="color:var(--muted);font-size:14px;margin:30px 0">Ningún proyecto tiene módulos todavía. Agrégalos desde la página del proyecto.</p>'}</div>
     <div class="panel chart-wide"><div class="panel-head"><h3>Avance por proyecto y módulo</h3></div><p class="q">Proyectos en espera o en progreso; debajo de cada uno, sus módulos. Toca una barra para abrir el proyecto.</p><div class="chart-box" id="c4box"><canvas id="c4" aria-label="Avance por proyecto y módulo" role="img"></canvas></div></div>
   </div>`;
-  const ink=cssv('--muted'),inkStrong=cssv('--ink'),gridC=cssv('--line'),font="'Poppins','Segoe UI',sans-serif";
+  const ink=cssv('--muted'),inkStrong=cssv('--ink'),gridC=cssv('--line'),font=cssv('--font')||"'Poppins','Segoe UI',sans-serif";
   Chart.defaults.font.family=font;Chart.defaults.color=ink;Chart.defaults.borderColor=gridC;
   const legend={position:'bottom',labels:{boxWidth:12,boxHeight:12}};
   const intTicks={precision:0,stepSize:1};
+  const open=id=>go('proyecto/'+id);
 
   const byEst=ESTADOS.map(e=>list.filter(p=>estadoOf(p)===e.k));
   charts.push(new Chart($('#c1'),{type:'bar',data:{labels:ESTADOS.map(e=>e.l),datasets:[{label:'Proyectos',data:byEst.map(a=>a.length),backgroundColor:ESTADOS.map(e=>cssv(e.v)),borderRadius:5,maxBarThickness:38}]},
@@ -435,10 +664,10 @@ function renderCharts(list){
     options:{responsive:true,maintainAspectRatio:false,plugins:{legend,tooltip:{callbacks:{afterLabel:c=>nameList(closed[c.dataIndex].map(p=>p.nombre||'Sin nombre'))}}},scales:{y:{beginAtZero:true,ticks:intTicks,title:{display:true,text:'Proyectos'}},x:{grid:{display:false}}}}}));
 
   const wi=workItems(list);
-  const resps=uniqVals(wi.map(w=>w.resp));
+  const rsp=uniqVals(wi.map(w=>w.resp));
   const cell=(r,k)=>wi.filter(w=>w.resp===r&&w.estado===k);
-  charts.push(new Chart($('#c3'),{type:'bar',data:{labels:resps,datasets:ESTADOS.map(e=>({label:e.l,data:resps.map(r=>cell(r,e.k).length),backgroundColor:cssv(e.v),maxBarThickness:44}))},
-    options:{responsive:true,maintainAspectRatio:false,plugins:{legend,tooltip:{callbacks:{afterLabel:c=>nameList(cell(resps[c.dataIndex],ESTADOS[c.datasetIndex].k).map(w=>w.name))}}},scales:{x:{stacked:true,grid:{display:false}},y:{stacked:true,beginAtZero:true,ticks:intTicks,title:{display:true,text:'Proyectos y módulos'}}}}}));
+  charts.push(new Chart($('#c3'),{type:'bar',data:{labels:rsp,datasets:ESTADOS.map(e=>({label:e.l,data:rsp.map(r=>cell(r,e.k).length),backgroundColor:cssv(e.v),maxBarThickness:44}))},
+    options:{responsive:true,maintainAspectRatio:false,plugins:{legend,tooltip:{callbacks:{afterLabel:c=>nameList(cell(rsp[c.dataIndex],ESTADOS[c.datasetIndex].k).map(w=>w.name))}}},scales:{x:{stacked:true,grid:{display:false}},y:{stacked:true,beginAtZero:true,ticks:intTicks,title:{display:true,text:'Proyectos y módulos'}}}}}));
 
   if(withMods.length){
     const mcell=(p,k)=>mods(p).filter(m=>estadoOf(m)===k);
@@ -446,7 +675,7 @@ function renderCharts(list){
     charts.push(new Chart($('#c5'),{type:'bar',data:{labels:withMods.map(p=>lbl(p.nombre||'Sin nombre')),datasets:MOD_ESTADOS.map(e=>({label:e.l,data:withMods.map(p=>mcell(p,e.k).length),backgroundColor:cssv(e.v),maxBarThickness:44}))},
       options:{responsive:true,maintainAspectRatio:false,plugins:{legend,tooltip:{callbacks:{title:c=>withMods[c[0].dataIndex].nombre,afterLabel:c=>nameList(mcell(withMods[c.dataIndex],MOD_ESTADOS[c.datasetIndex].k).map(m=>m.nombre))}}},
         scales:{x:{stacked:true,grid:{display:false}},y:{stacked:true,beginAtZero:true,ticks:intTicks,title:{display:true,text:'Módulos'}}},
-        onClick:(ev,els)=>{if(els[0])openDetail(withMods[els[0].index].id);}}}));
+        onClick:(ev,els)=>{if(els[0])open(withMods[els[0].index].id);}}}));
   }
 
   const act=list.filter(p=>!closedP(p)).sort((a,b)=>progress(b)-progress(a));
@@ -464,720 +693,672 @@ function renderCharts(list){
         tooltip:{callbacks:{title:c=>fullName(rows[c[0].dataIndex].p,rows[c[0].dataIndex].m),label:c=>{const r=rows[c.dataIndex],o=r.m||r.p;return ` ${c.parsed.x}% de avance, ${EST[estadoOf(o)].l}`;}}}},
       scales:{x:{min:0,max:100,ticks:{callback:v=>v+'%'},title:{display:true,text:'Avance (%)'}},
         y:{grid:{display:false},ticks:{color:inkStrong,font:c=>({family:font,weight:rows[c.index]&&!rows[c.index].m?'600':'400',size:12})}}},
-      onClick:(ev,els)=>{if(els[0])openDetail(rows[els[0].index].p.id);}}}));
+      onClick:(ev,els)=>{if(els[0])open(rows[els[0].index].p.id);}}}));
 }
 
-/* ---------- Listas con el diseño del tablero ----------
-   Reemplazan los menús que dibuja el navegador:
-   - enhanceSelect(select): lista de una opción (el <select> real queda oculto y sigue guardando el valor)
-   - mountCombo(input, opciones): campo de texto con sugerencias; se puede escribir uno nuevo
-   - mountPicker(caja, seleccionados, alCambiar): varios responsables con casillas */
-let DD=null; // lista abierta: {pop,anchor,items,cur,onPick,opts,idx}
-const CARET='<svg class="dd-car" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
-function closeList(){
-  if(!DD)return;
-  const d=DD;DD=null;
-  d.pop.remove();d.anchor.setAttribute('aria-expanded','false');
-  if(d.opts.onClose)d.opts.onClose();
-  if(S.detailDirty&&S.openId)setTimeout(()=>{if(!DD)renderDetail();},0);
-}
-function openList(anchor,items,cur,onPick,opts){
-  opts=opts||{};
-  if(DD&&DD.anchor===anchor&&!opts.refresh){closeList();return;}
-  if(DD&&DD.anchor!==anchor)closeList();
-  const list=typeof items==='function'?items():items;
-  if(DD&&DD.anchor===anchor){DD.items=list;DD.cur=cur;DD.idx=opts.noActive?-1:DD.idx;drawList();placeList();return;}
-  if(!list.length&&opts.hideEmpty)return;
-  const host=anchor.closest('dialog')||document.body;
-  const pop=document.createElement('div');
-  pop.className='dd-pop';pop.setAttribute('role','listbox');pop.id='dd-pop';
-  if(opts.multi)pop.setAttribute('aria-multiselectable','true');
-  host.appendChild(pop);
-  DD={pop,anchor,items:list,cur,onPick,opts,idx:-1};
-  anchor.setAttribute('aria-expanded','true');anchor.setAttribute('aria-controls','dd-pop');
-  if(!opts.noActive){const isSel=v=>opts.multi?cur.includes(v):v===cur;DD.idx=Math.max(0,list.findIndex(it=>isSel(it.value)));}
-  drawList();placeList();
-  pop.addEventListener('mousedown',e=>e.preventDefault());
-  pop.addEventListener('click',e=>{const o=e.target.closest('[data-i]');if(o)pickIdx(+o.dataset.i);});
-}
-function drawList(){
-  const {pop,items,cur,opts}=DD;
-  const isSel=v=>opts.multi?cur.includes(v):v===cur;
-  if(!items.length){
-    if(opts.hideEmpty){closeList();return;}
-    pop.innerHTML=`<div class="dd-empty">${esc(opts.empty||'Sin opciones')}</div>`;return;
-  }
-  pop.innerHTML=items.map((it,i)=>`<div class="dd-opt${isSel(it.value)?' on':''}${i===DD.idx?' act':''}" role="option" aria-selected="${isSel(it.value)}" data-i="${i}">${opts.multi?`<span class="dd-chk" aria-hidden="true">${isSel(it.value)?'✓':''}</span>`:''}<span class="dd-txt">${esc(it.label)}</span>${it.hint?`<small>${esc(it.hint)}</small>`:''}</div>`).join('');
-  const act=pop.querySelector('.act');if(act){const t=act.offsetTop,bt=t+act.offsetHeight;if(t<pop.scrollTop)pop.scrollTop=t;else if(bt>pop.scrollTop+pop.clientHeight)pop.scrollTop=bt-pop.clientHeight;}
-}
-function placeList(){
-  if(!DD)return;
-  const r=DD.anchor.getBoundingClientRect(),pop=DD.pop;
-  pop.style.minWidth=Math.max(r.width,180)+'px';
-  const below=innerHeight-r.bottom-10,above=r.top-10;
-  pop.style.maxHeight='';
-  const h=Math.min(pop.scrollHeight,300);
-  if(below<h&&above>below){pop.style.top='';pop.style.bottom=(innerHeight-r.top+4)+'px';pop.style.maxHeight=Math.min(300,above)+'px';}
-  else{pop.style.bottom='';pop.style.top=(r.bottom+4)+'px';pop.style.maxHeight=Math.min(300,below)+'px';}
-  const w=pop.offsetWidth;let left=r.left;if(left+w>innerWidth-8)left=Math.max(8,innerWidth-8-w);
-  pop.style.left=left+'px';
-}
-function pickIdx(i){
-  if(!DD)return;const it=DD.items[i];if(!it)return;
-  if(DD.opts.multi){
-    const set=DD.cur.slice(),k=set.indexOf(it.value);if(k>=0)set.splice(k,1);else set.push(it.value);
-    DD.cur=set;DD.idx=i;DD.onPick(set.slice());drawList();placeList();
-  }else{
-    const a=DD.anchor,fn=DD.onPick;closeList();fn(it.value);if(a&&a.focus)a.focus();
-  }
-}
-document.addEventListener('pointerdown',e=>{if(DD&&!DD.pop.contains(e.target)&&!DD.anchor.contains(e.target))closeList();},true);
-document.addEventListener('keydown',e=>{
-  if(!DD)return;
-  const n=DD.items.length;
-  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();const a=DD.anchor;closeList();if(a.focus)a.focus();}
-  else if(e.key==='ArrowDown'&&n){e.preventDefault();DD.idx=(DD.idx+1)%n;drawList();}
-  else if(e.key==='ArrowUp'&&n){e.preventDefault();DD.idx=(DD.idx-1+n)%n;drawList();}
-  else if(e.key==='Enter'&&DD.idx>=0&&n){e.preventDefault();e.stopPropagation();pickIdx(DD.idx);}
-  else if(e.key==='Tab')closeList();
-},true);
-window.addEventListener('resize',()=>placeList());
-document.addEventListener('scroll',e=>{if(DD&&!DD.pop.contains(e.target))placeList();},true);
-
-function enhanceSelect(sel){
-  if(!sel)return;
-  if(!sel._dd){
-    const btn=document.createElement('button');
-    btn.type='button';btn.setAttribute('aria-haspopup','listbox');btn.setAttribute('aria-expanded','false');
-    sel.classList.add('dd-native');sel.tabIndex=-1;sel.setAttribute('aria-hidden','true');
-    sel.after(btn);sel._dd={btn};
-    btn.addEventListener('click',()=>{
-      if(sel.disabled)return;
-      openList(btn,()=>[...sel.options].map(o=>({value:o.value,label:o.textContent})),sel.value,v=>{
-        if(sel.value!==v){sel.value=v;syncSelect(sel);sel.dispatchEvent(new Event('change',{bubbles:true}));}
-      });
-    });
-    btn.addEventListener('keydown',e=>{if(!DD&&['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();btn.click();}});
-  }
-  syncSelect(sel);
-}
-function syncSelect(sel){
-  const w=sel&&sel._dd;if(!w)return;
-  const o=sel.options[sel.selectedIndex];
-  w.btn.className='dd-btn '+[...sel.classList].filter(c=>c!=='dd-native').join(' ');
-  const st=sel.getAttribute('style');if(st)w.btn.setAttribute('style',st);else w.btn.removeAttribute('style');
-  w.btn.innerHTML=`<span class="dd-lbl">${esc(o?o.textContent:'')}</span>${CARET}`;
-  w.btn.disabled=sel.disabled;w.btn.hidden=sel.hidden;
-  const lab=sel.getAttribute('aria-label')||(sel.labels&&sel.labels[0]?[...sel.labels[0].childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join(' ').trim():'');
-  if(lab)w.btn.setAttribute('aria-label',lab+': '+(o?o.textContent:''));
-}
-
-function mountCombo(input,getVals){
-  if(!input||input._combo)return;input._combo=true;
-  input.setAttribute('role','combobox');input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-expanded','false');
-  const items=()=>{const q=normTxt(input.value);return getVals().filter(v=>!q||normTxt(v).includes(q)).filter(v=>normTxt(v)!==q||!q).slice(0,50).map(v=>({value:v,label:v}));};
-  const show=refresh=>openList(input,items,input.value,v=>{input.value=v;input.dispatchEvent(new Event('change',{bubbles:true}));},{noActive:true,hideEmpty:true,refresh});
-  input.addEventListener('focus',()=>show(false));
-  input.addEventListener('click',()=>{if(!DD||DD.anchor!==input)show(false);});
-  input.addEventListener('input',()=>{if(DD&&DD.anchor===input)show(true);else show(false);});
-  input.addEventListener('blur',()=>{if(DD&&DD.anchor===input)closeList();});
-}
-
-function mountPicker(box,initial,onChange,o){
-  o=o||{};
-  const st={sel:initial.slice()};
-  box.className='mp'+(o.disabled?' dis':'');
-  box.tabIndex=o.disabled?-1:0;
-  box.setAttribute('role','button');box.setAttribute('aria-haspopup','listbox');
-  const draw=()=>{
-    box.innerHTML=(st.sel.length?st.sel.map(r=>`<span class="pchip${r.legacy?' legacy':''}"${r.legacy?' title="Escrito a mano, sin usuario del tablero"':''}>${esc(r.nombre)}${o.disabled?'':`<button type="button" class="pchip-x" data-rm="${esc(r.id)}" aria-label="Quitar a ${esc(r.nombre)}">×</button>`}</span>`).join('')
-      :`<span class="mp-ph">${esc(o.placeholder||'Elegir responsables')}</span>`)+(o.disabled?'':CARET);
-    box.setAttribute('aria-label','Responsables: '+(st.sel.map(r=>r.nombre).join(', ')||'ninguno'));
-  };
-  const items=()=>{
-    const list=TEAM.map(t=>({value:t.id,label:t.nombre||t.usuario,hint:t.usuario}));
-    st.sel.filter(r=>!TEAM.some(t=>t.id===r.id)).forEach(r=>list.push({value:r.id,label:r.nombre,hint:r.legacy?'sin usuario':'ya no está en el equipo'}));
-    return list;
-  };
-  const toList=ids=>ids.map(id=>{const t=TEAM.find(x=>x.id===id);return t?{id,nombre:t.nombre||t.usuario}:(st.sel.find(r=>r.id===id)||{id,nombre:id});});
-  const open=()=>{if(o.disabled)return;openList(box,items,st.sel.map(r=>r.id),ids=>{st.sel=toList(ids);draw();onChange(st.sel.slice());},{multi:true,empty:'Todavía no hay usuarios en el equipo'});};
-  box.onclick=e=>{
-    const x=e.target.closest('[data-rm]');
-    if(x){e.stopPropagation();st.sel=st.sel.filter(r=>r.id!==x.dataset.rm);draw();onChange(st.sel.slice());if(DD&&DD.anchor===box){DD.cur=st.sel.map(r=>r.id);drawList();}return;}
-    open();
-  };
-  box.onkeydown=e=>{if(!DD&&['Enter',' ','ArrowDown'].includes(e.key)){e.preventDefault();open();}};
-  draw();
-  return st;
-}
-
-/* ---------- Modo día / noche ---------- */
-const THEME_KEY='tablero-tema';
-const SUN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
-const MOON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
-function currentTheme(){const t=document.documentElement.getAttribute('data-theme');return t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');}
-function syncThemeBtn(){
-  const b=$('#btnTheme');if(!b)return;
-  const dark=currentTheme()==='dark';
-  b.innerHTML=(dark?SUN:MOON)+`<span>${dark?'Modo día':'Modo noche'}</span>`;
-  b.setAttribute('aria-label',dark?'Cambiar a modo día':'Cambiar a modo noche');
-}
-function bindTheme(){
-  syncThemeBtn();
-  $('#btnTheme').addEventListener('click',()=>{
-    const next=currentTheme()==='dark'?'light':'dark';
-    document.documentElement.setAttribute('data-theme',next);
-    try{localStorage.setItem(THEME_KEY,next);}catch(e){}
-    syncThemeBtn();
-  });
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change',syncThemeBtn);
-}
-
-/* ---------- Render principal ---------- */
+/* ---------- Render principal y navegación ---------- */
 function renderEmpty(){
-  const canAdd=S.canWrite;
-  $('#view').innerHTML=`<div class="empty"><h3>${S.projects.length?'Ningún proyecto coincide con los filtros':'Todavía no hay proyectos'}</h3>
-    <p>${S.projects.length?'Prueba con otro responsable, tipo o búsqueda.':(canAdd?'Agrega el primer proyecto del equipo. Puedes dividirlo en módulos y fases; las fechas se van poniendo solas conforme avanza.':'Cuando el equipo agregue proyectos, aparecerán aquí.')}</p>
-    <div class="row">${S.projects.length?'<button class="btn" type="button" id="clrF">Quitar filtros</button>':`${canAdd?'<button class="btn btn-primary" type="button" id="emptyNew">Agregar proyecto</button>':''}<button class="btn" type="button" id="emptyDemo">Ver con proyectos de ejemplo</button>`}</div></div>`;
+  const any=liveRows().length;
+  $('#view').innerHTML=`<div class="empty"><h3>${any?'Ningún proyecto coincide con los filtros':'Todavía no hay proyectos'}</h3>
+    <p>${any?'Prueba con otro responsable, tipo, departamento, situación o búsqueda.':'Agrega el primer proyecto del equipo. Puedes dividirlo en módulos y secciones; las fechas se van poniendo solas conforme avanza.'}</p>
+    <div class="row">${any?'<button class="btn" type="button" id="clrF">Quitar filtros</button>':'<button class="btn btn-primary" type="button" id="emptyNew">Agregar proyecto</button>'}</div></div>`;
 }
+let renderQueued=false;
 function render(){
-  if(!S.loaded&&!S.demo){$('#kpis').innerHTML='';$('#view').innerHTML='<div class="loading">Cargando proyectos…</div>';updateTabs();return;}
+  if(renderQueued)return;renderQueued=true;
+  requestAnimationFrame(()=>{renderQueued=false;renderNow();});
+}
+function renderNow(){
+  const loggedIn=!!S.userId;
+  $('#boardView').hidden=!(loggedIn&&S.route.name==='board');
+  $('#projectView').hidden=!(loggedIn&&S.route.name==='project');
+  $('#trashView').hidden=!(loggedIn&&S.route.name==='trash');
+  $('#btnNew').hidden=!loggedIn;
+  $('#genStamp').textContent='Consultado: '+new Date().toLocaleDateString('es-MX',{day:'numeric',month:'long',year:'numeric'})+', '+new Date().toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'})+' · Zubex Industrial S.A. de C.V.';
+  if(!loggedIn)return;
+  if(!S.loaded){$('#kpis').innerHTML='';$('#view').innerHTML='<div class="loading">Cargando proyectos…</div>';if(S.route.name==='project')$('#projectView').innerHTML='<div class="loading">Cargando proyecto…</div>';return;}
+  if(S.route.name==='project'){destroyCharts();renderProject();return;}
+  if(S.route.name==='trash'){destroyCharts();renderTrash();return;}
   renderFilterOptions();
   const list=filtered();
   renderKPIs(list);
-  updateTabs();
-  if(S.view!=='indicadores')destroyCharts();
+  $$('.tab').forEach(t=>t.setAttribute('aria-selected',String(t.dataset.view===S.route.view)));
+  if(S.route.view!=='indicadores')destroyCharts();
   if(!list.length)renderEmpty();
-  else if(S.view==='tablero')renderBoard(list);
-  else if(S.view==='cronograma')renderTimeline(list);
+  else if(S.route.view==='tablero')renderBoard(list);
+  else if(S.route.view==='cronograma')renderTimeline(list);
   else renderCharts(list);
-  if(S.openId&&$('#detailDlg').open)renderDetail();
-  $('#genStamp').textContent='Consultado: '+new Date().toLocaleDateString('es-MX',{day:'numeric',month:'long',year:'numeric'})+', '+new Date().toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'});
 }
-function updateTabs(){document.querySelectorAll('.tab').forEach(t=>t.setAttribute('aria-selected',String(t.dataset.view===S.view)));}
-function applyWriteMode(){document.body.classList.toggle('readonly',!S.canWrite);}
+function go(h){if(location.hash!=='#'+h)location.hash=h;else applyHash();}
+function applyHash(){
+  const h=decodeURIComponent((location.hash||'').slice(1));
+  const prev=S.route;
+  let m;
+  if((m=/^proyecto[\/-](.+)$/.exec(h)))S.route={name:'project',view:S.lastBoard,id:m[1]};
+  else if(h==='papelera')S.route={name:'trash',view:S.lastBoard,id:null};
+  else{const v=VIEWS.includes(h)?h:'tablero';S.route={name:'board',view:v,id:null};S.lastBoard=v;}
+  if(S.route.name==='project'&&(prev.name!=='project'||prev.id!==S.route.id)){
+    S.modOpen.clear();S.hist={id:null,rows:[],limit:30,loading:false,error:''};
+    window.scrollTo(0,0);
+    if(S.userId&&S.loaded)loadHistory(S.route.id);
+  }
+  if(S.route.name!==prev.name)window.scrollTo(0,0);
+  Listas.close();
+  render();
+}
 
-/* ---------- Detalle ---------- */
-function openDetail(id){
-  if(!getP(id))return;
-  S.openId=id;S.detailDirty=false;
-  const dlg=$('#detailDlg');
-  renderDetail(true);
-  if(!dlg.open)dlg.showModal();
-  dlg.scrollTop=0;
-  if(location.hash!=='#proyecto-'+id)location.hash='proyecto-'+id;
-}
-function closeDetail(){const dlg=$('#detailDlg');if(dlg.open)dlg.close();}
-function phaseBlock(fases,scope,emptyText){
-  const dis=S.canWrite?'':' disabled';
+/* ===================== 6. Página de cada proyecto ===================== */
+function secListHTML(fases,scope,ed){
+  if(!fases.length)return `<p class="muted-p">${scope?'Este módulo aún no tiene secciones.':'Sin secciones generales.'}</p>`;
   const t=today();
-  const ds=fases.flatMap(f=>f.estado==='pendiente'?[]:[parseD(f.inicio),f.estado==='hecha'?parseD(f.fin):t]).filter(Boolean);
-  const sp=ds.length?{s:new Date(Math.min(...ds)),e:new Date(Math.max(...ds,addDays(new Date(Math.min(...ds)),1)))}:null;
-  const ppos=d=>sp?((d-sp.s)/(sp.e-sp.s)*100):0;
-  const rows=fases.length?`<div class="phases" data-scope="${esc(scope)}">${fases.map((f,i)=>{
-    const st=FASE_L[f.estado]?f.estado:'pendiente',fs=parseD(f.inicio),fe=st==='hecha'?(parseD(f.fin)||t):t;
-    let bar='';if(sp&&fs&&st!=='pendiente'){const l=Math.min(ppos(fs),98.5),w=Math.max(ppos(fe)-l,1.5);bar=`<i style="left:${l}%;width:${Math.min(w,100-l)}%"></i>`;}
-    const ini=st==='pendiente'?'<span class="fin">Sin iniciar</span>':`<input type="date" value="${esc(f.inicio||'')}" data-fase-ini="${i}" aria-label="Inicio de la fase" title="Inicio"${dis}>`;
-    const fin=st==='hecha'?`<input type="date" value="${esc(f.fin||'')}" data-fase-fin="${i}" aria-label="Fecha en que se terminó la fase" title="Terminó"${dis}>`:`<span class="fin">${st==='curso'&&fs?'En curso, '+nd(ndays(fs,t)):''}</span>`;
-    return `<div class="phase ${st==='hecha'?'done':''}" style="--c:var(${FASE_C[st]})">
-      <button type="button" class="pill ${st!=='pendiente'?'on':''}" data-fase-st="${i}"${dis} aria-label="Estado de la fase: ${FASE_L[st]}. Cambiar estado">${FASE_L[st]}</button>
-      <input type="text" value="${esc(f.nombre)}" data-fase-name="${i}" maxlength="100" aria-label="Nombre de la fase"${dis}>
-      <span class="dates">${ini}${fin}</span>
-      <button type="button" class="x w-only" data-fase-del="${i}" aria-label="Eliminar fase ${esc(f.nombre)}">×</button>
-      <div class="p-track">${bar}</div>
-    </div>`;}).join('')}</div>`:`<p style="color:var(--muted);margin:0;font-size:14px">${emptyText}</p>`;
-  return rows+`<form class="add-phase solo w-only" data-add-phase="${esc(scope)}" autocomplete="off">
-      <input name="nombre" placeholder="Nueva fase" maxlength="100" aria-label="Nombre de la nueva fase">
-      <button class="btn btn-primary" type="submit">Agregar fase</button>
-    </form>`;
+  return `<div class="secs">${fases.map(f=>{
+    const st=SEC_L[f.estado]?f.estado:'pendiente',fs=parseD(f.inicio);
+    const dates=st==='hecha'&&fs?`${fmtD(f.inicio)} al ${fmtD(f.fin)}, ${nd(ndays(fs,parseD(f.fin)||t))}`:(st==='curso'&&fs?(ndays(fs,t)?`Desde ${fmtD(f.inicio)}, lleva ${nd(ndays(fs,t))}`:'Inició hoy'):'Sin iniciar');
+    const pill=ed?`<button type="button" class="pill${st!=='pendiente'?' on':''}" data-sec-cycle="${esc(f.id)}" data-scope="${esc(scope)}" title="Cambiar a ${SEC_L[SEC_NEXT[st]]}" aria-label="Sección ${esc(f.nombre)}: ${SEC_L[st]}. Cambiar a ${SEC_L[SEC_NEXT[st]]}">${SEC_L[st]}</button>`:`<span class="pill${st!=='pendiente'?' on':''}">${SEC_L[st]}</span>`;
+    return `<div class="sec-row${st==='hecha'?' done':''}" style="--c:var(${SEC_C[st]})">${pill}<span class="sec-name">${esc(f.nombre)}</span><span class="sec-dates">${esc(dates)}</span>${ed?`<button type="button" class="icon-btn sm" data-sec-edit="${esc(f.id)}" data-scope="${esc(scope)}" aria-label="Editar la sección ${esc(f.nombre)}" title="Editar sección">${ICON.edit}</button>`:''}</div>`;
+  }).join('')}</div>`;
 }
-function moduleBlock(p,m){
-  const e=EST[estadoOf(m)],pr=modProgress(m),f=arr(m.fases),dis=S.canWrite?'':' disabled',done=modDone(m);
-  const sub=[respText(m),ageText(m,done),f.length?`${f.filter(x=>x.estado==='hecha').length}/${f.length} fases`:''].filter(Boolean).join(', ');
-  return `<details class="mod" data-mod="${esc(m.id)}" style="--c:var(${e.v})" ${S.closedMods.has(m.id)?'':'open'}>
-    <summary><span class="chev" aria-hidden="true">›</span><span class="m-name">${esc(m.nombre||'Módulo')}<small>${esc(sub)||'&nbsp;'}</small></span><span class="chip">${e.l}</span><span class="m-bar"><span class="bar" style="--c:var(${e.v})"><i style="width:${pr}%"></i></span>${pr}%</span></summary>
-    <div class="mod-body">
-      <div class="mod-fields">
-        <label>Nombre del módulo<input type="text" data-mod-field="nombre" value="${esc(m.nombre||'')}" maxlength="100"${dis}></label>
-        <div class="fld fld-wide"><span class="fld-l">Responsables</span><div data-mod-resps="${esc(m.id)}"></div></div>
-        <label>Estado<select data-mod-field="estado"${dis}>${MOD_ESTADOS.map(x=>`<option value="${x.k}"${x.k===e.k?' selected':''}>${x.l}</option>`).join('')}</select></label>
-        <label>Inicio<input type="date" data-mod-field="fechaInicio" value="${esc(m.fechaInicio||'')}"${dis}></label>
-        <label>Cierre${done?`<input type="date" data-mod-field="fechaCierre" value="${esc(m.fechaCierre||'')}"${dis}>`:'<span class="ro">Se asigna al terminar sus fases</span>'}</label>
-      </div>
-      ${phaseBlock(f,m.id,'Este módulo aún no tiene fases.')}
-      <div class="mod-foot w-only"><button type="button" class="btn btn-sm btn-danger" data-mod-del="${esc(m.id)}">Eliminar módulo</button></div>
-    </div>
+function moduleHTML(p,m,ed){
+  const e=EST[estadoOf(m)],pr=modProgress(m),f=arr(m.fases),done=modDone(m);
+  const sub=[respText(m)||('Responsables del proyecto'),ageText(m,done),f.length?`${f.filter(x=>x.estado==='hecha').length}/${f.length} secciones`:'Sin secciones'].filter(Boolean).join(', ');
+  return `<details class="mod" data-mod="${esc(m.id)}" style="--c:var(${e.v})"${S.modOpen.has(m.id)?' open':''}>
+    <summary><span class="chev" aria-hidden="true">${ICON.chev}</span>
+      <span class="m-name">${esc(m.nombre||'Módulo')}<small>${esc(sub)}</small></span>
+      <span class="chip">${e.l}</span>
+      <span class="m-bar"><span class="bar"><i style="width:${pr}%"></i></span><b>${pr}%</b></span>
+      ${ed?`<span class="m-acts"><button type="button" class="btn btn-sm" data-mod-edit="${esc(m.id)}">${ICON.edit}Editar</button><button type="button" class="btn btn-sm" data-sec-add="${esc(m.id)}">${ICON.plus}Agregar sección</button></span>`:''}
+    </summary>
+    <div class="mod-body">${secListHTML(f,m.id,ed)}</div>
   </details>`;
 }
-function adjuntosBlock(p){
-  const list=arr(p.adjuntos).slice().sort((a,b)=>(b.subidoEn||'').localeCompare(a.subidoEn||''));
-  return `<div class="sec">
-    <div class="sec-h"><h3>Adjuntos</h3><span>${list.length?`${list.length} ${list.length===1?'archivo':'archivos'}`:'Documentos, evidencias y entregables'}</span><span class="sp"></span><button type="button" class="btn btn-sm btn-primary w-only" id="dAdj">Adjuntar</button></div>
-    ${list.length?`<ul class="adj-list">${list.map(a=>`<li class="adj"><span class="adj-ext">${esc(extOf(a.nombre))}</span>
-      <div class="adj-info"><b title="${esc(a.nombre)}">${esc(a.nombre)}</b><small>${esc(fmtSize(a.tamano))}, ${esc(fmtDT(a.subidoEn))}${a.autorNombre?', '+esc(a.autorNombre):''}</small></div>
-      <button type="button" class="btn btn-sm dl" data-adj-dl="${esc(a.id)}">Descargar</button>
-      <button type="button" class="x w-only" data-adj-del="${esc(a.id)}" aria-label="Eliminar ${esc(a.nombre)}">×</button></li>`).join('')}</ul>`:'<p style="color:var(--muted);font-size:14px;margin:0">Sin archivos adjuntos.</p>'}
-  </div>`;
+function renderProject(){
+  const box=$('#projectView');
+  if(Listas.isOpen()&&Listas.isOpenFor(box)){setTimeout(render,500);return;}
+  const r=rowOf(S.route.id);
+  const back=`<a class="back" href="#${S.lastBoard}">${ICON.back}Volver al tablero</a>`;
+  if(!r||(r.eliminado_en&&!S.isAdmin)){
+    box.innerHTML=`<div class="pg">${back}<div class="empty"><h3>Este proyecto no está disponible</h3><p>Puede que se haya enviado a la papelera o que el enlace esté incompleto.</p></div></div>`;return;
+  }
+  const p=r.p,ed=canEdit(r),e=EST[estadoOf(p)],pr=progress(p),closed=closedP(p),ms=mods(p),fases=arr(p.fases);
+  const s=parseD(p.fechaInicio),c=parseD(p.fechaCierre),u=units(p),allDone=!closed&&u.length&&u.every(Boolean);
+  const progTxt=closed?(e.k==='mejoras'?'Proyecto terminado, con mejora en curso':'Proyecto terminado'):(u.length?`${u.filter(Boolean).length} de ${u.length} partes hechas${ms.length?` en ${ms.length} ${ms.length===1?'módulo':'módulos'}${fases.length?' y secciones generales':''}`:''}`:'Agrega módulos o secciones para medir el avance');
+  const estOpts=ESTADOS.filter(x=>x.k!=='mejoras'||closed||e.k==='mejoras');
+  const ft=parseD(p.fechaTentativa),tDias=ft?Math.round((ft-today())/DAY):null;
+  const facts=[
+    [resps(p).length>1?'Responsables':'Responsable',respText(p,'—')],
+    ['Tipo',p.tipo||'—'],['Prioridad',PRIO_L[p.prioridad]||'Media'],
+    ['Se ve con',(p.contacto&&p.contacto.nombre)||'—'],['Departamento',deptoOf(p)||'—'],
+    ['Inicio',s?fmtD(p.fechaInicio):'Al arrancar'],
+    ['Cierre',closed&&c?fmtD(p.fechaCierre):'Al terminar'],
+    ['Duración',!s?'—':(closed&&c?nd(ndays(s,c)):`${nd(ndays(s,today()))} y contando`)],
+    ['Última actividad',`${ago(r.actualizado_en)}, ${userNameOf(r.actualizado_por)}`]
+  ];
+  const alerts=[];
+  if(r.eliminado_en)alerts.push(`<div class="alert bad"><b>Este proyecto está en la papelera.</b> Se borra definitivamente el ${esc(fmtDL(iso(addDays(new Date(r.eliminado_en),CFG.diasPapelera))))}. <button type="button" class="btn btn-sm" data-act="restore">Restaurar</button></div>`);
+  if(isBlocked(p)){const b=p.bloqueo;alerts.push(`<div class="alert bad">${ICON.lock}<div><b>Bloqueado${b.espera?': esperando a '+esc(b.espera):''}.</b> ${esc(b.motivo||'')}<small>Desde ${esc(fmtD(b.desde))}${b.autorNombre?', lo marcó '+esc(b.autorNombre):''}</small></div>${ed?'<button type="button" class="btn btn-sm" data-act="unblock">Quitar bloqueo</button>':''}</div>`);}
+  if(isStale(r))alerts.push(`<div class="alert warn"><div><b>Sin movimiento en ${nd(sinMovDias(r))}.</b> Nadie ha modificado este proyecto desde el ${esc(fmtDL(iso(new Date(r.actualizado_en))))}.</div></div>`);
+  if(tentVencida(p))alerts.push(`<div class="alert warn"><div><b>El cierre tentativo ya pasó</b> (${esc(fmtDL(p.fechaTentativa))}).${ed?' Cámbialo y anota el motivo, o cierra el proyecto.':''}</div>${ed?'<button type="button" class="btn btn-sm" data-act="tent">Cambiar cierre tentativo</button>':''}</div>`);
+  if(!ed&&!r.eliminado_en)alerts.push(`<div class="alert info"><div>Solo los responsables del proyecto y los administradores pueden editarlo. Tú puedes consultarlo y descargar sus archivos.</div></div>`);
+
+  const notas=arr(p.notas).slice().sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||''));
+  const adj=arr(p.adjuntos).slice().sort((a,b)=>(b.subidoEn||'').localeCompare(a.subidoEn||''));
+  const cambios=arr(p.cambiosTentativa).slice().reverse();
+  const mej=arr(p.mejoras).slice().sort((a,b)=>(b.inicio||'').localeCompare(a.inicio||''));
+  const H=S.hist.id===p.id?S.hist:{rows:[],loading:true};
+
+  box.innerHTML=`<article class="pg">
+    ${back}
+    <header class="pg-head">
+      <div class="pg-title">
+        <div class="pg-chips"><span class="chip" style="--c:var(${e.v})">${e.l}</span><span class="prio prio-${esc(PRIO_L[p.prioridad]?p.prioridad:'media')}">Prioridad ${(PRIO_L[p.prioridad]||'Media').toLowerCase()}</span>${p.tipo?`<span class="pg-tipo">${esc(p.tipo)}</span>`:''}</div>
+        <h1 id="pgTitle">${esc(p.nombre||'Sin nombre')}</h1>
+        ${p.descripcion?`<p class="pg-desc">${esc(p.descripcion)}</p>`:''}
+      </div>
+      <div class="pg-actions">
+        ${ed?`<label class="sr" for="pgEstado">Estado</label><select id="pgEstado" class="status-select" style="--c:var(${e.v})">${estOpts.map(x=>`<option value="${x.k}"${x.k===e.k?' selected':''}>${x.l}</option>`).join('')}</select>
+        <button type="button" class="btn btn-primary" data-act="edit">${ICON.edit}Editar</button>
+        ${!closed?(isBlocked(p)?'<button type="button" class="btn" data-act="unblock">Quitar bloqueo</button>':`<button type="button" class="btn" data-act="block">${ICON.lock}Marcar bloqueado</button>`):''}`:''}
+        <button type="button" class="btn" data-act="more" aria-haspopup="menu" aria-expanded="false">Más</button>
+      </div>
+    </header>
+    ${alerts.join('')}
+    <div class="pg-grid">
+      <div class="pg-main">
+        <section class="block">
+          <div class="block-h"><h2>Avance</h2><span>${esc(progTxt)}</span></div>
+          <div class="big-prog" style="--c:var(${e.v})"><span class="pct">${pr}%</span><div class="bar"><i style="width:${pr}%"></i></div></div>
+          ${allDone&&ed?`<div class="done-banner"><p>Todas las secciones están hechas. ¿Cierras el proyecto? La fecha de cierre será la de la última sección terminada (${esc(fmtD(lastDoneDate(p)||todayIso()))}).</p><button type="button" class="btn btn-primary btn-sm" data-act="finish">Marcar como terminado</button></div>`:''}
+        </section>
+
+        ${mej.length||closed?`<section class="block">
+          <div class="block-h"><h2>Mejoras</h2><span>Ajustes detectados después de terminar</span><span class="sp"></span>${ed&&closed?`<button type="button" class="btn btn-sm" data-act="mejora">${ICON.plus}Registrar mejora</button>`:''}</div>
+          ${mej.length?`<ul class="mej-list">${mej.map(m=>{const ms=parseD(m.inicio),mc=parseD(m.cierre);return `<li class="mej${m.cierre?' closed':''}"><p>${esc(m.descripcion)}</p>
+            <small>Desde ${esc(fmtD(m.inicio))}${m.cierre?`, cerrada el ${esc(fmtD(m.cierre))} (${nd(ms&&mc?ndays(ms,mc):0)})`:`, abierta${ms?', lleva '+nd(ndays(ms,today())):''}`}${m.autorNombre?'. Registró '+esc(m.autorNombre):''}</small>
+            ${ed?`<span class="acts">${m.cierre?'':`<button type="button" class="btn btn-sm" data-mej-close="${esc(m.id)}">Cerrar mejora</button>`}</span>`:''}</li>`;}).join('')}</ul>`:'<p class="muted-p">Sin mejoras registradas.</p>'}
+        </section>`:''}
+
+        <section class="block">
+          <div class="block-h"><h2>Módulos</h2><span>${ms.length?`${ms.length} ${ms.length===1?'módulo':'módulos'}; ábrelo para ver sus secciones`:'Partes del proyecto que avanzan por separado'}</span><span class="sp"></span>${ed?`<button type="button" class="btn btn-sm" data-act="addmod">${ICON.plus}Agregar módulo</button>`:''}</div>
+          ${ms.map(m=>moduleHTML(p,m,ed)).join('')||'<p class="muted-p">Este proyecto no tiene módulos. Si es algo como un portal con varias partes, agrega una por módulo.</p>'}
+        </section>
+
+        <section class="block">
+          <div class="block-h"><h2>${ms.length?'Secciones generales':'Secciones'}</h2><span>${ed?'Toca el estado para avanzarla; las fechas se ponen solas':'Etapas del proyecto'}</span><span class="sp"></span>${ed?`<button type="button" class="btn btn-sm" data-sec-add="">${ICON.plus}Agregar sección</button>`:''}</div>
+          ${secListHTML(fases,'',ed)}
+        </section>
+
+        <section class="block">
+          <div class="block-h"><h2>Bitácora</h2><span>Acuerdos, avances y pendientes</span><span class="sp"></span>${ed?`<button type="button" class="btn btn-sm btn-primary" data-act="note">${ICON.plus}Agregar nota</button>`:''}</div>
+          ${notas.length?`<ul class="notes">${notas.map(nt=>`<li class="note"><header><span>${esc(fmtDT(nt.fecha))}</span>${nt.autorNombre?`<span>${esc(nt.autorNombre)}</span>`:''}<span class="sp"></span>${ed?`<button type="button" class="x" data-note-del="${esc(nt.id)}" aria-label="Eliminar nota">×</button>`:''}</header><p>${esc(nt.texto)}</p></li>`).join('')}</ul>`:'<p class="muted-p">Sin notas todavía.</p>'}
+        </section>
+      </div>
+
+      <aside class="pg-side">
+        <section class="card-s">
+          <h2>Detalles</h2>
+          <dl class="facts">${facts.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+        </section>
+
+        <section class="card-s">
+          <div class="block-h"><h2>Cierre tentativo</h2><span class="sp"></span>${ed&&!closed?`<button type="button" class="btn btn-sm" data-act="tent">${p.fechaTentativa?'Cambiar':'Definir'}</button>`:''}</div>
+          <p class="tent-big${tentVencida(p)?' late':''}">${p.fechaTentativa?esc(fmtDL(p.fechaTentativa)):'Sin definir'}</p>
+          <p class="tent-sub">${closed?(c&&ft?(c<=ft?'Se cerró a tiempo':`Se cerró ${nd(ndays(ft,c))} después`):'Proyecto cerrado'):(ft?(tDias<0?`Vencido hace ${nd(-tDias)}`:tDias===0?'Es hoy':`Faltan ${nd(tDias)}`):'Cada cambio pide un motivo y queda aquí')}</p>
+          ${cambios.length?`<ol class="tent-log">${cambios.map(x=>`<li><b>${x.de?esc(fmtD(x.de))+' → ':''}${esc(fmtD(x.a))}</b>${x.motivo?`<span>${esc(x.motivo)}</span>`:'<span>Fecha inicial</span>'}<small>${esc(x.autorNombre||'')}${x.fecha?', '+esc(fmtDT(x.fecha)):''}</small></li>`).join('')}</ol>`:''}
+        </section>
+
+        <section class="card-s">
+          <div class="block-h"><h2>Adjuntos</h2><span>${adj.length||''}</span><span class="sp"></span>${ed?'<button type="button" class="btn btn-sm btn-primary" data-act="attach">Adjuntar</button>':''}</div>
+          ${adj.length?`<ul class="adj-list">${adj.map(a=>`<li class="adj"><span class="adj-ext">${esc(extOf(a.nombre))}</span>
+            <div class="adj-info"><b title="${esc(a.nombre)}">${esc(a.nombre)}</b><small>${esc(fmtSize(a.tamano))}, ${esc(fmtD(iso(new Date(a.subidoEn))))}${a.autorNombre?', '+esc(a.autorNombre):''}</small></div>
+            <button type="button" class="icon-btn sm" data-adj-dl="${esc(a.id)}" aria-label="Descargar ${esc(a.nombre)}" title="Descargar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg></button>
+            ${ed?`<button type="button" class="x" data-adj-del="${esc(a.id)}" aria-label="Eliminar ${esc(a.nombre)}">×</button>`:''}</li>`).join('')}</ul>`:'<p class="muted-p">Sin archivos adjuntos.</p>'}
+        </section>
+
+        <section class="card-s">
+          <div class="block-h"><h2>Historial de cambios</h2></div>
+          ${H.error?`<p class="muted-p">${esc(H.error)}</p>`:(H.rows.length?`<ol class="hist">${H.rows.map(h=>`<li><span class="h-when">${esc(fmtDT(h.fecha))}</span><span><b>${esc(h.usuario_nombre||'Sistema')}</b> ${esc(lcFirst(h.accion))}</span></li>`).join('')}</ol>${H.rows.length>=H.limit?'<button type="button" class="btn btn-sm btn-ghost" data-act="histmore">Ver más</button>':''}`:`<p class="muted-p">${H.loading?'Cargando…':'Sin cambios registrados todavía.'}</p>`)}
+        </section>
+        <p class="d-meta">${p.creado?'Creado el '+esc(fmtDT(p.creado)):''}</p>
+      </aside>
+    </div>
+  </article>`;
+  const sel=$('#pgEstado');if(sel)Listas.enhanceSelect(sel);
 }
+function lcFirst(s){s=String(s||'');return s.charAt(0).toLowerCase()+s.slice(1);}
+let histTimer=null;
+async function loadHistory(id,quiet){
+  if(!sb||!id)return;
+  if(quiet){clearTimeout(histTimer);histTimer=setTimeout(()=>loadHistory(id,false),700);return;}
+  if(S.hist.id!==id)S.hist={id,rows:[],limit:30,loading:true,error:''};
+  const {data,error}=await sb.from('historial').select('id,fecha,usuario_nombre,accion').eq('proyecto_id',id).order('id',{ascending:false}).limit(S.hist.limit);
+  if(S.hist.id!==id)return;
+  S.hist.loading=false;
+  if(error)S.hist.error=/relation|does not exist|schema cache|not find/i.test(error.message||'')?'El historial se activa al correr actualizacion_v2_supabase.sql en Supabase.':'No se pudo cargar el historial: '+errText(error);
+  else{S.hist.rows=data||[];S.hist.error='';}
+  render();
+}
+
+/* ---------- Ventanas emergentes del proyecto ---------- */
+function openProjectForm(id){
+  const r=id?rowOf(id):null,p=r?r.p:null;
+  const base=p?clone(p):null;
+  const e0=p?estadoOf(p):'espera';
+  const estOpts=ESTADOS.filter(e=>e.k!=='mejoras'||e0==='mejoras').map(e=>[e.k,e.l]);
+  let rsel=p?resps(p):(S.userId&&S.team.some(t=>t.id===S.userId)?[{id:S.userId,nombre:teamName(S.userId)}]:[]);
+  if(!p&&S.f.resp){const x=allPeople().find(z=>z.id===S.f.resp);if(x)rsel=[x];}
+  const tent0=p?p.fechaTentativa||'':'';
+  modal({
+    title:p?'Editar proyecto':'Nuevo proyecto',
+    ok:p?'Guardar cambios':'Crear proyecto',wide:true,
+    body:`<div class="grid2">
+      ${F.text('nombre','Nombre del proyecto',p&&p.nombre,{full:true,auto:true})}
+      ${F.area('descripcion','Descripción',p&&p.descripcion,{ph:'Qué se busca resolver y para quién'})}
+      ${F.people('fResps','Responsables')}
+      ${F.text('tipo','Tipo',p?p.tipo:(S.f.tipo||''),{max:60,combo:'tipo'})}
+      ${F.select('prioridad','Prioridad',[['alta','Alta'],['media','Media'],['baja','Baja']],p&&PRIO_L[p.prioridad]?p.prioridad:'media')}
+      ${F.text('contactoNombre','Se ve con',p&&p.contacto&&p.contacto.nombre,{max:80,ph:'Nombre de la persona'})}
+      ${F.text('contactoDepto','Departamento',p?deptoOf(p):(S.f.depto||''),{max:60,ph:'Ej. Recursos Humanos',combo:'depto'})}
+      ${F.select('estado','Estado',estOpts,e0)}
+      ${F.date('fechaInicio','Fecha de inicio',p&&p.fechaInicio,{max:todayIso(),hint:'Si la dejas vacía, se pone sola cuando arranque.'})}
+      ${F.date('fechaTentativa','Cierre tentativo',tent0,{hint:p&&tent0?'Si la cambias, se te pedirá el motivo.':'Opcional. Se puede ir ajustando.'})}
+      ${F.date('fechaCierre','Fecha de cierre',p&&p.fechaCierre,{id:'fCierreWrap',max:todayIso(),hidden:true,hint:'Se pone sola al terminar; cámbiala solo para registrar proyectos pasados.'})}
+      <label class="full" id="fMotivoWrap" hidden>Motivo del cambio de cierre tentativo<textarea name="motivoTent" maxlength="500" placeholder="Ej. Calidad pidió una validación adicional"></textarea></label>
+      ${p?'':F.area('modsInit','Módulos','',{hint:'Opcional, uno por línea, para proyectos con partes que avanzan por separado.',ph:'Vacaciones&#10;Movimiento de personal'})}
+      ${p?'':F.area('secsInit','Secciones generales','',{hint:'Opcional, una por línea. Sus fechas se ponen solas al avanzarlas.',ph:'Levantamiento&#10;Desarrollo&#10;Pruebas con usuarios&#10;Liberación'})}
+    </div>`,
+    onOpen(f){
+      S.formResps=rsel;
+      mountPeople($('#fResps'),rsel,list=>{S.formResps=list;});
+      Listas.mountCombo(f.tipo,allTipos);Listas.mountCombo(f.contactoDepto,allDeptos);
+      const sync=()=>{
+        const st=f.estado.value,closing=st==='terminado'||st==='mejoras';
+        $('#fCierreWrap').hidden=!closing;if(closing&&!f.fechaCierre.value)f.fechaCierre.value=todayIso();
+        $('#fMotivoWrap').hidden=!(p&&tent0&&f.fechaTentativa.value!==tent0);
+      };
+      f.estado.addEventListener('change',sync);f.fechaTentativa.addEventListener('input',sync);f.fechaTentativa.addEventListener('change',sync);
+      sync();
+    },
+    async onSubmit(f){
+      const v=k=>(f[k]?f[k].value:'').trim();
+      const est=f.estado.value,closing=est==='terminado'||est==='mejoras';
+      if(!v('nombre'))return modalErr('Escribe el nombre del proyecto.',f.nombre),false;
+      if(v('fechaInicio')&&parseD(v('fechaInicio'))>today())return modalErr('La fecha de inicio no puede ser futura.',f.fechaInicio),false;
+      if(closing&&v('fechaCierre')&&parseD(v('fechaCierre'))>today())return modalErr('La fecha de cierre no puede ser futura.',f.fechaCierre),false;
+      if(closing&&v('fechaInicio')&&v('fechaCierre')&&parseD(v('fechaCierre'))<parseD(v('fechaInicio')))return modalErr('La fecha de cierre no puede ser antes del inicio.',f.fechaCierre),false;
+      const tent=v('fechaTentativa'),tentChanged=tent!==tent0;
+      if(p&&tent0&&tentChanged&&!v('motivoTent'))return modalErr('Escribe el motivo del cambio de cierre tentativo.',f.motivoTent),false;
+      const rs=(S.formResps||[]).slice();
+      const apply=q=>{
+        Object.assign(q,{nombre:v('nombre'),descripcion:v('descripcion'),tipo:v('tipo'),prioridad:f.prioridad.value,fechaInicio:v('fechaInicio'),
+          contacto:{nombre:v('contactoNombre'),departamento:v('contactoDepto')}});
+        delete q.fechaFin;
+        setResps(q,rs);
+        if((q.fechaTentativa||'')!==tent&&(tentChanged||!p)){
+          q.cambiosTentativa=arr(q.cambiosTentativa).concat(Object.assign({de:q.fechaTentativa||'',a:tent,motivo:p&&tent0?v('motivoTent'):''},stamp())).slice(-100);
+          q.fechaTentativa=tent;
+        }
+        setEstado(q,est);
+        if(closing){
+          if(v('fechaCierre'))q.fechaCierre=v('fechaCierre');
+          if(!q.fechaInicio||parseD(q.fechaInicio)>parseD(q.fechaCierre))q.fechaInicio=v('fechaInicio')||q.fechaCierre;
+        }
+      };
+      if(p){
+        return await mutate(id,apply,{toast:'Guardado con éxito',conflict:latest=>changedFields(base,latest,[
+          ['nombre','el nombre'],['descripcion','la descripción'],['tipo','el tipo'],['prioridad','la prioridad'],
+          ['responsables','los responsables',o=>resps(o).map(x=>x.id).sort()],['contacto','con quién se ve',o=>[o.contacto&&o.contacto.nombre||'',deptoOf(o)]],
+          ['estado','el estado',o=>estadoOf(o)],['fechaTentativa','el cierre tentativo',o=>o.fechaTentativa||'']])});
+      }
+      const now=new Date().toISOString();
+      const lines=k=>v(k).split('\n').map(s=>s.trim()).filter(Boolean).slice(0,40);
+      const q={id:uid('p'),estado:'espera',fases:[],modulos:[],mejoras:[],notas:[],adjuntos:[],historial:[{estado:'espera',fecha:now}],creado:now,creadoPor:S.userId||''};
+      apply(q);
+      q.fases=lines('secsInit').map(n=>({id:uid('f'),nombre:n,estado:'pendiente',inicio:'',fin:''}));
+      q.modulos=lines('modsInit').map(n=>({id:uid('m'),nombre:n,responsables:[],estado:'espera',fechaInicio:'',fases:[]}));
+      closeModal();
+      await createProject(q);
+      return true;
+    }
+  });
+}
+function openTentativa(id){
+  const r=rowOf(id);if(!r)return;const p=r.p,prev=p.fechaTentativa||'';
+  modal({
+    title:prev?'Cambiar cierre tentativo':'Definir cierre tentativo',
+    sub:prev?`Actual: ${fmtDL(prev)}. El motivo queda guardado en el proyecto.`:'Fecha en que se espera cerrar el proyecto. Se puede ir ajustando.',
+    ok:'Guardar fecha',
+    body:`<div class="grid2">${F.date('fecha','Nueva fecha',prev||'')}<span></span>${F.area('motivo',prev?'Motivo del cambio':'Comentario (opcional)','',{max:500,ph:prev?'Ej. Se esperan datos de Calidad':'',auto:false})}</div>`,
+    async onSubmit(f){
+      const nueva=f.fecha.value,mot=f.motivo.value.trim();
+      if(!nueva)return modalErr('Elige la fecha.',f.fecha),false;
+      if(nueva===prev)return modalErr('Es la misma fecha que ya tiene.',f.fecha),false;
+      if(prev&&!mot)return modalErr('Escribe el motivo del cambio.',f.motivo),false;
+      return await mutate(id,q=>{
+        q.cambiosTentativa=arr(q.cambiosTentativa).concat(Object.assign({de:q.fechaTentativa||'',a:nueva,motivo:mot},stamp())).slice(-100);
+        q.fechaTentativa=nueva;
+      },{toast:prev?'Cierre tentativo actualizado':'Cierre tentativo definido'});
+    }
+  });
+}
+function openBlock(id){
+  modal({
+    title:'Marcar como bloqueado',sub:'El proyecto aparecerá en "Requieren atención" hasta que se quite el bloqueo.',ok:'Marcar bloqueado',
+    body:`<div class="grid2">${F.area('motivo','¿Por qué está detenido?','',{max:500,ph:'Ej. Falta el acceso a SAP',auto:true})}${F.text('espera','Esperando a',(rowOf(id).p.contacto||{}).departamento||'',{full:true,max:80,ph:'Área o persona',combo:'depto'})}</div>`,
+    onOpen(f){Listas.mountCombo(f.espera,allDeptos);},
+    async onSubmit(f){
+      const motivo=f.motivo.value.trim();
+      if(!motivo)return modalErr('Escribe por qué está detenido.',f.motivo),false;
+      return await mutate(id,q=>{q.bloqueo=Object.assign({activo:true,motivo,espera:f.espera.value.trim(),desde:todayIso()},stamp());},{toast:'Proyecto marcado como bloqueado'});
+    }
+  });
+}
+function openUnblock(id){
+  const b=(rowOf(id).p.bloqueo)||{};
+  modal({
+    title:'Quitar bloqueo',sub:`Bloqueado desde ${fmtD(b.desde)}: ${b.motivo||''}`,ok:'Quitar bloqueo',
+    body:`<div class="grid2">${F.area('res','¿Qué se resolvió? (opcional)','',{max:500,auto:true})}</div>`,
+    async onSubmit(f){return await mutate(id,q=>{endBlock(q,f.res.value.trim());},{toast:'Bloqueo quitado'});}
+  });
+}
+function openModuleForm(pid,mid){
+  const r=rowOf(pid);if(!r)return;const m=mid?getMod(r.p,mid):null;if(mid&&!m)return;
+  const base=m?clone(m):null;
+  let rsel=m?resps(m):[];
+  modal({
+    title:m?'Editar módulo':'Agregar módulo',sub:r.p.nombre,ok:m?'Guardar cambios':'Agregar módulo',
+    danger:m?{label:'Eliminar módulo',fn:async()=>{
+      if(!await confirmAsk(`¿Eliminar el módulo "${m.nombre}" y sus secciones?`,'Eliminar módulo',{danger:true}))return false;
+      return await mutate(pid,q=>{q.modulos=mods(q).filter(x=>x.id!==mid);},{toast:'Módulo eliminado'});
+    }}:null,
+    body:`<div class="grid2">
+      ${F.text('nombre','Nombre del módulo',m&&m.nombre,{full:true,max:100,auto:true})}
+      ${F.people('mResps','Responsables')}
+      ${F.select('estado','Estado',MOD_ESTADOS.map(e=>[e.k,e.l]),m?estadoOf(m):'espera')}
+      ${m?F.date('fechaInicio','Inicio',m.fechaInicio,{max:todayIso()}):'<span></span>'}
+      ${m?F.date('fechaCierre','Cierre',m.fechaCierre,{id:'mCierreWrap',max:todayIso(),hidden:!modDone(m),hint:'Se pone sola al terminar sus secciones.'}):''}
+    </div>`,
+    onOpen(f){
+      S.modResps=rsel;
+      mountPeople($('#mResps'),rsel,list=>{S.modResps=list;},{placeholder:respText(r.p)?`Igual que el proyecto (${respText(r.p)})`:'Elegir responsables'});
+      if(m)f.estado.addEventListener('change',()=>{$('#mCierreWrap').hidden=f.estado.value!=='terminado';if(f.estado.value==='terminado'&&!f.fechaCierre.value)f.fechaCierre.value=todayIso();});
+    },
+    async onSubmit(f){
+      const nombre=f.nombre.value.trim();
+      if(!nombre)return modalErr('Escribe el nombre del módulo.',f.nombre),false;
+      const rs=(S.modResps||[]).slice(),est=f.estado.value;
+      if(!m){
+        const nm={id:uid('m'),nombre,responsables:[],estado:'espera',fechaInicio:'',fases:[]};
+        setResps(nm,rs);
+        return await mutate(pid,q=>{setEstado(nm,est);q.modulos=mods(q).concat(nm);if(est!=='espera')touchStart(q);},{toast:'Módulo agregado'});
+      }
+      const fi=f.fechaInicio.value,fc=f.fechaCierre?f.fechaCierre.value:'';
+      if(fi&&parseD(fi)>today())return modalErr('La fecha de inicio no puede ser futura.',f.fechaInicio),false;
+      if(est==='terminado'&&fi&&fc&&parseD(fc)<parseD(fi))return modalErr('El cierre no puede ser antes del inicio.',f.fechaCierre),false;
+      return await mutate(pid,q=>{
+        const x=getMod(q,mid);if(!x)return false;
+        x.nombre=nombre;setResps(x,rs);setEstado(x,est);x.fechaInicio=fi;
+        if(est==='terminado'&&fc)x.fechaCierre=fc;
+        if(est!=='espera')touchStart(q);
+      },{toast:'Módulo actualizado',conflict:latest=>{const lm=getMod(latest,mid);return lm?changedFields(base,lm,[['nombre','el nombre del módulo'],['estado','el estado del módulo',o=>estadoOf(o)],['responsables','los responsables del módulo',o=>resps(o).map(z=>z.id).sort()]]):['el módulo'];}});
+    }
+  });
+}
+function openSectionForm(pid,scope,sid){
+  const r=rowOf(pid);if(!r)return;
+  const fs=fasesRef(clone(r.p),scope)||[];const sec=sid?fs.find(x=>x.id===sid):null;if(sid&&!sec)return;
+  const m=scope?getMod(r.p,scope):null;
+  const st0=sec?(SEC_L[sec.estado]?sec.estado:'pendiente'):'pendiente';
+  modal({
+    title:sec?'Editar sección':'Agregar sección',sub:m?`Módulo: ${m.nombre}`:`Sección general de ${r.p.nombre}`,ok:sec?'Guardar cambios':'Agregar sección',
+    danger:sec?{label:'Eliminar sección',fn:async()=>{
+      if(!await confirmAsk(`¿Eliminar la sección "${sec.nombre}"?`,'Eliminar sección',{danger:true}))return false;
+      return await mutate(pid,q=>{const l=fasesRef(q,scope);if(!l)return false;const k=l.findIndex(x=>x.id===sid);if(k<0)return false;l.splice(k,1);if(scope)syncModule(getMod(q,scope));},{toast:'Sección eliminada'});
+    }}:null,
+    body:`<div class="grid2">
+      ${F.text('nombre','Nombre de la sección',sec&&sec.nombre,{full:true,max:100,auto:true})}
+      ${F.select('estado','Estado',Object.entries(SEC_L),st0)}
+      <span></span>
+      ${sec?F.date('inicio','Inicio',sec.inicio,{id:'sIniWrap',max:todayIso()})+F.date('fin','Terminó',sec.fin,{id:'sFinWrap',max:todayIso()}):''}
+    </div>`,
+    onOpen(f){
+      if(!sec)return;
+      const sync=()=>{const s=f.estado.value;$('#sIniWrap').hidden=s==='pendiente';$('#sFinWrap').hidden=s!=='hecha';};
+      f.estado.addEventListener('change',sync);sync();
+    },
+    async onSubmit(f){
+      const nombre=f.nombre.value.trim(),st=f.estado.value;
+      if(!nombre)return modalErr('Escribe el nombre de la sección.',f.nombre),false;
+      if(!sec){
+        const ns={id:uid('f'),nombre,estado:'pendiente',inicio:'',fin:''};
+        return await mutate(pid,q=>{const l=fasesRef(q,scope);if(!l)return false;l.push(ns);
+          if(st!=='pendiente')setSecState(q,scope,ns.id,st);
+          else if(scope){const x=getMod(q,scope);if(modDone(x)){x.estado='progreso';delete x.fechaCierre;}}
+        },{toast:'Sección agregada'});
+      }
+      const ini=f.inicio.value,fin=f.fin.value;
+      if((ini&&parseD(ini)>today())||(fin&&parseD(fin)>today()))return modalErr('Las fechas no pueden ser futuras.'),false;
+      if(st==='hecha'&&ini&&fin&&parseD(fin)<parseD(ini))return modalErr('La fecha en que terminó no puede ser antes del inicio.',f.fin),false;
+      return await mutate(pid,q=>{
+        const l=fasesRef(q,scope);const x=l&&l.find(z=>z.id===sid);if(!x)return false;
+        x.nombre=nombre;
+        if(st!==x.estado||ini!==(x.inicio||'')||fin!==(x.fin||''))setSecState(q,scope,sid,st,{inicio:ini,fin:fin});
+      },{toast:'Sección actualizada'});
+    }
+  });
+}
+function openNote(pid){
+  modal({
+    title:'Agregar nota',sub:rowOf(pid).p.nombre,ok:'Agregar nota',
+    body:`<div class="grid2">${F.area('t','Nota','',{max:2000,ph:'Ej. Se validó el módulo de vacaciones con RRHH; falta la prueba con jefes.',auto:true})}</div>`,
+    async onSubmit(f){
+      const t=f.t.value.trim();if(!t)return modalErr('Escribe la nota.',f.t),false;
+      const nt=Object.assign({id:uid('n'),texto:t},stamp());
+      return await mutate(pid,q=>{q.notas=arr(q.notas).concat(nt).slice(-300);},{toast:'Nota agregada'});
+    }
+  });
+}
+function openMejora(id){
+  const r=rowOf(id);if(!r)return;const p=r.p;
+  if(!closedP(p)||!parseD(p.fechaCierre)){toast('Solo un proyecto terminado puede pasar a mejora. Primero márcalo como terminado.','info');return;}
+  modal({
+    title:'Registrar mejora',sub:`"${p.nombre}" se cerró el ${fmtD(p.fechaCierre)}. En el cronograma su línea cambia de color a partir de esa fecha.`,ok:'Registrar mejora',
+    body:`<div class="grid2">${F.area('descripcion','¿Qué mejora se detectó?','',{max:1000,ph:'Ej. Agregar el desglose por línea que pidió gerencia',auto:true})}${F.date('inicio','Inicio de la mejora',todayIso(),{max:todayIso()})}</div>`,
+    onOpen(f){f.inicio.min=p.fechaCierre;},
+    async onSubmit(f){
+      const desc=f.descripcion.value.trim(),ini=f.inicio.value||todayIso();
+      if(!desc)return modalErr('Describe la mejora que se detectó.',f.descripcion),false;
+      if(parseD(ini)<parseD(p.fechaCierre))return modalErr(`La mejora no puede iniciar antes del cierre del proyecto (${fmtD(p.fechaCierre)}).`,f.inicio),false;
+      if(parseD(ini)>today())return modalErr('La fecha de inicio no puede ser futura.',f.inicio),false;
+      const mj=Object.assign({id:uid('j'),descripcion:desc,inicio:ini,cierre:''},stamp());
+      return await mutate(id,q=>{q.mejoras=arr(q.mejoras).concat(mj);if(estadoOf(q)!=='mejoras')setEstado(q,'mejoras');},{toast:'Mejora registrada'});
+    }
+  });
+}
+function openPassword(){
+  modal({
+    title:'Cambiar contraseña',ok:'Guardar contraseña',
+    body:`<div class="grid2"><input type="text" name="u" autocomplete="username" value="${esc(S.userName)}" hidden>
+      <label class="full">Nueva contraseña<input type="password" name="a" autocomplete="new-password" maxlength="72" autofocus></label>
+      <label class="full">Confírmala<input type="password" name="b" autocomplete="new-password" maxlength="72"></label>
+      <p class="hint full">Mínimo 8 caracteres, con letras y números.</p></div>`,
+    async onSubmit(f){
+      const a=f.a.value,b=f.b.value;
+      const bad=a.length<8?'La contraseña debe tener al menos 8 caracteres.':(!/[A-Za-z]/.test(a)||!/\d/.test(a))?'La contraseña debe tener letras y números.':(a!==b?'Las dos contraseñas no coinciden.':'');
+      if(bad)return modalErr(bad,f.a),false;
+      await callFn('cambiar_password',{nueva:a});
+      try{await sb.auth.refreshSession();}catch(e){}
+      toast('Contraseña actualizada');
+      return true;
+    }
+  });
+}
+async function moveTo(id,est){
+  const r=rowOf(id);if(!r||estadoOf(r.p)===est)return;
+  if(est==='mejoras'){openMejora(id);return;}
+  await mutate(id,q=>setEstado(q,est),{toast:est==='terminado'?'Proyecto terminado':`Estado cambiado a ${EST[est].l}`});
+}
+
+/* ---------- Adjuntos ---------- */
 function openAdjuntar(pid){
-  const p=getP(pid);if(!p||!S.canWrite)return;
+  const r=rowOf(pid);if(!r||!canEdit(r))return;
   S.adjProjectId=pid;
-  $('#adjTitle').textContent='Adjuntar archivos';
-  $('#adjSub').textContent=`Proyecto: ${p.nombre||'Sin nombre'}. Máximo ${MAX_ADJ_MB} MB por archivo.`;
+  $('#adjSub').textContent=`Proyecto: ${r.p.nombre||'Sin nombre'}. Máximo ${MAX_ADJ_MB} MB por archivo.`;
   if(window.BasketUploader)window.BasketUploader.reset();
   $('#adjDlg').showModal();
 }
-/* Gancho del código de la canasta: sube el archivo real a Supabase Storage */
+/* Gancho de la canasta: sube el archivo real a Supabase Storage */
 window.onBasketUpload=async function(file){
   if(!file)throw new Error('primero elige un archivo');
-  const pid=S.adjProjectId,p=getP(pid);
-  if(!p)throw new Error('el proyecto ya no existe');
+  const pid=S.adjProjectId,r=rowOf(pid);
+  if(!r)throw new Error('el proyecto ya no existe');
   if(file.size>MAX_ADJ)throw new Error(`pasa del tamaño máximo (${MAX_ADJ_MB} MB)`);
   const id=uid('a');
-  const meta={id,nombre:file.name,tamano:file.size,tipo:file.type||'',subidoEn:new Date().toISOString(),autor:S.userId||'',autorNombre:S.userName||''};
-  if(S.demo){await new Promise(r=>setTimeout(r,500));meta.ruta='';meta.demo=true;}
-  else{
-    if(!sb)throw new Error('no hay conexión con Supabase');
-    meta.ruta=`${pid}/${id}-${safeName(file.name)}`;
-    const {error}=await sb.storage.from(BUCKET).upload(meta.ruta,file,{contentType:file.type||'application/octet-stream',upsert:false,cacheControl:'3600'});
-    if(error)throw new Error(storageMsg(error));
-  }
-  editProject(pid,q=>{q.adjuntos=arr(q.adjuntos).concat(meta);});
+  const meta=Object.assign({id,nombre:file.name,tamano:file.size,tipo:file.type||'',subidoEn:new Date().toISOString(),ruta:`${pid}/${id}-${safeName(file.name)}`},stamp());
+  delete meta.fecha;
+  const {error}=await sb.storage.from(BUCKET).upload(meta.ruta,file,{contentType:file.type||'application/octet-stream',upsert:false,cacheControl:'3600'});
+  if(error)throw new Error(storageMsg(error));
+  const ok=await mutate(pid,q=>{q.adjuntos=arr(q.adjuntos).concat(meta);},{toast:'Archivo subido'});
+  if(!ok){await sb.storage.from(BUCKET).remove([meta.ruta]);throw new Error('no se pudo registrar en el proyecto');}
 };
 async function downloadAdj(pid,aid){
-  const a=arr((getP(pid)||{}).adjuntos).find(x=>x.id===aid);if(!a)return;
-  if(S.demo||!a.ruta){flash('adj','En el ejemplo los archivos no se guardan de verdad, así que no hay nada que descargar.');return;}
+  const a=arr((rowOf(pid)||{p:{}}).p.adjuntos).find(x=>x.id===aid);if(!a)return;
   const {data,error}=await sb.storage.from(BUCKET).createSignedUrl(a.ruta,60,{download:a.nombre});
-  if(error||!data||!data.signedUrl){flash('adj','No se pudo descargar: '+storageMsg(error)+'.');return;}
+  if(error||!data||!data.signedUrl){toast('No se pudo descargar: '+storageMsg(error),'err');return;}
   const link=document.createElement('a');link.href=data.signedUrl;link.rel='noopener';link.target='_blank';
   document.body.appendChild(link);link.click();link.remove();
 }
 async function deleteAdj(pid,aid){
-  const a=arr((getP(pid)||{}).adjuntos).find(x=>x.id===aid);if(!a)return;
-  if(!await confirmAsk(`¿Eliminar “${a.nombre}”? El archivo se borra y no se puede recuperar.`,'Eliminar archivo'))return;
-  if(!S.demo&&a.ruta){const {error}=await sb.storage.from(BUCKET).remove([a.ruta]);if(error){flash('adj','No se pudo eliminar: '+storageMsg(error)+'.');return;}}
-  editProject(pid,p=>{p.adjuntos=arr(p.adjuntos).filter(x=>x.id!==aid);});
-}
-function mejorasBlock(p){
-  const list=arr(p.mejoras).slice().sort((a,b)=>(b.inicio||'').localeCompare(a.inicio||''));
-  const canReg=closedP(p);
-  if(!list.length&&!canReg)return '';
-  const t=today();
-  return `<div class="sec">
-    <div class="sec-h"><h3>Mejoras</h3><span>Ajustes detectados después de terminar el proyecto</span></div>
-    ${list.length?`<ul class="mej-list">${list.map(m=>{const s=parseD(m.inicio),c=parseD(m.cierre);
-      return `<li class="mej${m.cierre?' closed':''}"><p>${esc(m.descripcion)}</p>
-        <small>Desde ${esc(fmtD(m.inicio))}${m.cierre?`, cerrada el ${esc(fmtD(m.cierre))} (${nd(s&&c?ndays(s,c):0)})`:`, abierta, ${s&&ndays(s,t)>0?'lleva '+nd(ndays(s,t)):'inició hoy'}`}</small>
-        <span class="acts w-only">${m.cierre?'':`<button type="button" class="btn btn-sm" data-mej-close="${esc(m.id)}">Cerrar mejora</button>`}<button type="button" class="x" data-mej-del="${esc(m.id)}" aria-label="Eliminar mejora">×</button></span></li>`;}).join('')}</ul>`:'<p style="color:var(--muted);font-size:14px;margin:0 0 10px">Sin mejoras registradas.</p>'}
-    ${canReg?'<button type="button" class="btn w-only" id="dMejNew">Registrar mejora</button>':''}
-  </div>`;
-}
-function renderDetail(force){
-  const body=$('#detailBody');const p=getP(S.openId);
-  const ctl=['#dEstado','#dEdit','#dDelete'];
-  if(!p){body.innerHTML='<div class="empty"><h3>Este proyecto ya no está en el tablero</h3><p>Pudo haberlo eliminado otra persona del equipo.</p></div>';ctl.forEach(s=>$(s).hidden=true);syncSelect($('#dEstado'));return;}
-  ctl.forEach(s=>$(s).hidden=false);
-  const ae=document.activeElement;
-  if(!force&&((ae&&body.contains(ae)&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))||(DD&&body.contains(DD.anchor)))){S.detailDirty=true;return;}
-  S.detailDirty=false;
-  const keepScroll=$('#detailDlg').scrollTop;
-  const e=EST[estadoOf(p)],pr=progress(p),fases=arr(p.fases),ms=mods(p),notas=arr(p.notas),closed=closedP(p);
-  const opts=ESTADOS.filter(x=>x.k!=='mejoras'||closed||e.k==='mejoras');
-  const sel=$('#dEstado');sel.innerHTML=opts.map(x=>`<option value="${x.k}"${x.k===e.k?' selected':''}>${x.l}</option>`).join('');sel.style.setProperty('--c',`var(${e.v})`);
-  const ro=$('#dEstadoRO');ro.textContent=e.l;ro.style.setProperty('--c',`var(${e.v})`);ro.hidden=S.canWrite;
-  const s=parseD(p.fechaInicio),c=parseD(p.fechaCierre);
-  const facts=[
-    [resps(p).length>1?'Responsables':'Responsable',respText(p,'—')],['Tipo',p.tipo||'—'],['Prioridad',PRIO_L[p.prioridad]||'Media'],
-    ['Se ve con',(p.contacto&&p.contacto.nombre)||'—'],['Departamento',deptoOf(p)||'—'],
-    ['Inicio',s?fmtD(p.fechaInicio):'Al arrancar'],
-    ['Cierre',closed&&c?fmtD(p.fechaCierre):'Al terminar'],
-    ['Duración',!s?'—':(closed&&c?nd(ndays(s,c)):`${nd(ndays(s,today()))} y contando`)]
-  ];
-  const u=units(p),allDone=!closed&&u.length&&u.every(Boolean);
-  const progTxt=closed?(e.k==='mejoras'?'Proyecto terminado, con mejora en curso':'Proyecto terminado'):(u.length?`${u.filter(Boolean).length} de ${u.length} partes hechas${ms.length?` en ${ms.length} ${ms.length===1?'módulo':'módulos'}${fases.length?' y fases generales':''}`:''}`:'Agrega módulos o fases para medir el avance');
-  body.innerHTML=`
-    <h2 class="d-title" id="dTitle">${esc(p.nombre||'Sin nombre')}</h2>
-    ${p.descripcion?`<p class="d-desc">${esc(p.descripcion)}</p>`:''}
-    <dl class="facts">${facts.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
-
-    <div class="sec">
-      <div class="sec-h"><h3>Avance</h3><span>${esc(progTxt)}</span></div>
-      <div class="big-prog" style="--c:var(${e.v})"><span class="pct">${pr}%</span><div class="bar"><i style="width:${pr}%"></i></div></div>
-      ${allDone&&S.canWrite?`<div class="done-banner"><p>Todas las fases están hechas. ¿Cierras el proyecto? La fecha de cierre será la de la última fase terminada (${esc(fmtD(lastDoneDate(p)||todayIso()))}).</p><button type="button" class="btn btn-primary btn-sm" id="dCloseProj">Marcar como terminado</button></div>`:''}
-    </div>
-
-    ${mejorasBlock(p)}
-
-    <div class="sec">
-      <div class="sec-h"><h3>Módulos</h3><span>${ms.length?'Cada módulo tiene su propio estado, responsable y fases':'Divide el proyecto en partes que avanzan por separado'}</span></div>
-      ${ms.map(m=>moduleBlock(p,m)).join('')||`<p style="color:var(--muted);margin:0 0 8px;font-size:14px">Este proyecto no tiene módulos. Si es algo como un portal con varias secciones, agrega una por módulo.</p>`}
-      <form class="add-mod w-only" id="addMod" autocomplete="off">
-        <input name="nombre" placeholder="Nuevo módulo" maxlength="100" aria-label="Nombre del nuevo módulo">
-        <button class="btn btn-primary" type="submit">Agregar módulo</button>
-      </form>
-    </div>
-
-    <div class="sec">
-      <div class="sec-h"><h3>${ms.length?'Fases generales':'Fases'}</h3><span>${S.canWrite?'Toca el estado para avanzarla; el inicio y el fin se ponen solos':''}</span></div>
-      ${phaseBlock(fases,'',ms.length?'Sin fases generales.':'Este proyecto aún no tiene fases.')}
-    </div>
-
-    ${adjuntosBlock(p)}
-
-    <div class="sec">
-      <div class="sec-h"><h3>Bitácora</h3><span>Acuerdos, avances y pendientes</span></div>
-      <form class="notes-form w-only" id="addNote">
-        <label class="sr" for="noteTxt">Nueva nota</label>
-        <textarea id="noteTxt" name="t" maxlength="2000" placeholder="Ej. Se validó el módulo de vacaciones con RRHH; falta la prueba con jefes."></textarea>
-        <div class="row"><button class="btn btn-primary" type="submit">Agregar nota</button></div>
-      </form>
-      ${notas.length?`<ul class="notes">${notas.slice().sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||'')).map(nt=>`<li class="note"><header><span>${esc(fmtDT(nt.fecha))}</span>${nt.autorNombre?`<span>${esc(nt.autorNombre)}</span>`:''}<span class="sp"></span><button type="button" class="x w-only" data-note-del="${esc(nt.id)}" aria-label="Eliminar nota">×</button></header><p>${esc(nt.texto)}</p></li>`).join('')}</ul>`:'<p style="color:var(--muted);font-size:14px">Sin notas todavía.</p>'}
-    </div>
-
-    <p class="d-meta">${p.creado?'Creado el '+esc(fmtDT(p.creado)):''}${p.actualizado?(p.creado?'<br>':'')+'Última actualización: '+esc(fmtDT(p.actualizado)):''}</p>`;
-  if(!force)$('#detailDlg').scrollTop=keepScroll;
-  enhanceSelect($('#dEstado'));
-  body.querySelectorAll('select').forEach(enhanceSelect);
-  body.querySelectorAll('[data-mod-resps]').forEach(box=>{
-    const mid=box.dataset.modResps,m=getMod(p,mid);if(!m)return;
-    mountPicker(box,resps(m),list=>editProject(S.openId,q=>{const mm=getMod(q,mid);if(!mm)return false;setResps(mm,list);}),
-      {disabled:!S.canWrite,placeholder:respText(p)?`Igual que el proyecto (${respText(p)})`:'Elegir responsables'});
-  });
-}
-async function resolveNames(root){
-  if(!S.user)return;
-  const els=[...root.querySelectorAll('[data-uid]')];if(!els.length)return;
-  try{
-    const ps=await S.user.profiles([...new Set(els.map(e=>e.dataset.uid))]);
-    els.forEach(e=>{const pr=ps[e.dataset.uid];const nm=pr&&pr.name;e.textContent=nm?(pr.isMe?'Tú':nm):'';});
-  }catch(e){}
+  const a=arr((rowOf(pid)||{p:{}}).p.adjuntos).find(x=>x.id===aid);if(!a)return;
+  if(!await confirmAsk(`¿Eliminar "${a.nombre}"? El archivo se borra y no se puede recuperar.`,'Eliminar archivo',{danger:true}))return;
+  const ok=await mutate(pid,p=>{p.adjuntos=arr(p.adjuntos).filter(x=>x.id!==aid);},{toast:'Archivo eliminado'});
+  if(ok&&a.ruta)await sb.storage.from(BUCKET).remove([a.ruta]);
 }
 
-/* ---------- Mejoras ---------- */
-function openMejora(id){
-  const p=getP(id);if(!p||!S.canWrite)return;
-  if(!closedP(p)||!parseD(p.fechaCierre)){flash('mej','Solo un proyecto terminado puede pasar a mejora. Primero márcalo como terminado.');return;}
-  S.mejId=id;
-  const f=$('#mForm');f.reset();$('#mErr').hidden=true;
-  f.inicio.value=todayIso();f.inicio.min=p.fechaCierre;f.inicio.max=todayIso();
-  $('#mCtx').textContent=`“${p.nombre}” se cerró el ${fmtD(p.fechaCierre)}. En el cronograma su línea cambia de color a partir de esa fecha y marca el día en que inicia la mejora.`;
-  $('#mejDlg').showModal();
-  setTimeout(()=>f.descripcion.focus(),30);
-}
-function submitMejora(ev){
-  ev.preventDefault();
-  const f=$('#mForm'),p=getP(S.mejId);if(!p)return;
-  const err=m=>{$('#mErr').textContent=m;$('#mErr').hidden=false;};
-  const desc=f.descripcion.value.trim(),ini=f.inicio.value||todayIso();
-  if(!desc){err('Describe la mejora que se detectó.');f.descripcion.focus();return;}
-  if(parseD(ini)<parseD(p.fechaCierre)){err(`La mejora no puede iniciar antes del cierre del proyecto (${fmtD(p.fechaCierre)}).`);return;}
-  if(parseD(ini)>today()){err('La fecha de inicio no puede ser futura.');return;}
-  const mj={id:uid('j'),descripcion:desc,inicio:ini,cierre:''};if(S.userId){mj.autor=S.userId;mj.autorNombre=S.userName;}
-  editProject(S.mejId,q=>{q.mejoras=arr(q.mejoras).concat(mj);if(estadoOf(q)!=='mejoras')setEstado(q,'mejoras');});
-  $('#mejDlg').close();
-}
-
-/* ---------- Formulario ---------- */
-function syncCierreField(){
-  const fs=$('#pForm').estado;if(fs._dd)syncSelect(fs);
-  const f=$('#pForm'),st=f.estado.value,show=st==='terminado'||st==='mejoras';
-  $('#cierreWrap').hidden=!show;
-  if(show&&!f.fechaCierre.value)f.fechaCierre.value=todayIso();
-}
-function openForm(id){
-  S.editId=id||null;
-  const f=$('#pForm');f.reset();$('#fErr').hidden=true;
-  const p=id?getP(id):null;
-  const opts=ESTADOS.filter(e=>e.k!=='mejoras'||(p&&estadoOf(p)==='mejoras'));
-  f.estado.innerHTML=opts.map(e=>`<option value="${e.k}">${e.l}</option>`).join('');
-  $('#fTitle').textContent=p?'Editar proyecto':'Nuevo proyecto';
-  $('#fSubmit').textContent=p?'Guardar cambios':'Crear proyecto';
-  $('#fasesInitWrap').hidden=!!p;$('#modsInitWrap').hidden=!!p;
-  f.fechaCierre.max=todayIso();
-  if(p){
-    ['nombre','descripcion','tipo','fechaInicio','fechaCierre'].forEach(k=>f[k].value=p[k]||'');
-    f.contactoNombre.value=(p.contacto&&p.contacto.nombre)||'';f.contactoDepto.value=deptoOf(p);
-    f.estado.value=estadoOf(p);f.prioridad.value=PRIO_L[p.prioridad]?p.prioridad:'media';
-  }else{
-    f.estado.value='espera';f.prioridad.value='media';
-    if(S.f.tipo)f.tipo.value=S.f.tipo;
-    if(S.f.depto)f.contactoDepto.value=S.f.depto;
-  }
-  let ini=p?resps(p):[];
-  if(!p&&S.f.resp){const x=allPeople().find(z=>z.id===S.f.resp);if(x)ini=[x];}
-  else if(!p&&S.userId&&TEAM.some(t=>t.id===S.userId))ini=[{id:S.userId,nombre:teamName(S.userId)}];
-  S.formResps=ini;
-  mountPicker($('#fResps'),ini,list=>{S.formResps=list;},{placeholder:'Elegir responsables'});
-  syncCierreField();
-  enhanceSelect(f.estado);enhanceSelect(f.prioridad);
-  $('#formDlg').showModal();
-  setTimeout(()=>f.nombre.focus(),30);
-}
-function submitForm(ev){
-  ev.preventDefault();
-  const f=$('#pForm');
-  const v=k=>(f[k].value||'').trim();
-  const err=m=>{$('#fErr').textContent=m;$('#fErr').hidden=false;};
-  const est=f.estado.value,closing=est==='terminado'||est==='mejoras';
-  if(!v('nombre')){err('Escribe el nombre del proyecto.');f.nombre.focus();return;}
-  if(closing&&v('fechaCierre')&&parseD(v('fechaCierre'))>today()){err('La fecha de cierre no puede ser futura.');f.fechaCierre.focus();return;}
-  if(closing&&v('fechaInicio')&&v('fechaCierre')&&parseD(v('fechaCierre'))<parseD(v('fechaInicio'))){err('La fecha de cierre no puede ser antes del inicio.');f.fechaCierre.focus();return;}
-  const base={nombre:v('nombre'),descripcion:v('descripcion'),tipo:v('tipo'),prioridad:f.prioridad.value,fechaInicio:v('fechaInicio'),
-    contacto:{nombre:v('contactoNombre'),departamento:v('contactoDepto')}};
-  const rs=(S.formResps||[]).slice();
-  const apply=p=>{
-    Object.assign(p,base);
-    setResps(p,rs);
-    delete p.fechaFin;
-    setEstado(p,est);
-    if(closing){
-      if(v('fechaCierre'))p.fechaCierre=v('fechaCierre');
-      if(!p.fechaInicio||parseD(p.fechaInicio)>parseD(p.fechaCierre))p.fechaInicio=v('fechaInicio')||p.fechaCierre;
-    }
-  };
-  if(S.editId){editProject(S.editId,apply);$('#formDlg').close();return;}
-  const now=new Date().toISOString();
-  const lines=k=>v(k).split('\n').map(s=>s.trim()).filter(Boolean).slice(0,40);
-  const p={id:uid('p'),estado:'espera',fases:[],modulos:[],mejoras:[],notas:[],historial:[{estado:'espera',fecha:now}],creado:now};
-  if(S.userId)p.creadoPor=S.userId;
-  apply(p);
-  p.fases=lines('fasesInit').map(n=>({id:uid('f'),nombre:n,estado:'pendiente',inicio:'',fin:''}));
-  p.modulos=lines('modsInit').map(n=>({id:uid('m'),nombre:n,responsables:[],estado:'espera',fechaInicio:'',fases:[]}));
-  saveProject(p);
-  $('#formDlg').close();
-  openDetail(p.id);
-}
-
-/* ---------- Confirmación ---------- */
-function confirmAsk(msg,yes){
-  return new Promise(res=>{
-    const d=$('#confirmDlg');$('#cMsg').textContent=msg;$('#cYes').textContent=yes||'Eliminar';
-    const done=v=>{d.close();res(v);};
-    $('#cYes').onclick=()=>done(true);$('#cNo').onclick=()=>done(false);
-    d.oncancel=()=>res(false);
-    d.showModal();
-  });
-}
-
-/* ---------- Eventos ---------- */
-function moveTo(id,est){
-  const p=getP(id);if(!p||estadoOf(p)===est)return;
-  if(est==='mejoras'){openMejora(id);return;}
-  editProject(id,q=>setEstado(q,est));
-}
-function bind(){
-  document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click',()=>{location.hash=t.dataset.view;}));
-  $('#fQ').addEventListener('input',e=>{S.f.q=e.target.value;render();});
-  $('#fResp').addEventListener('change',e=>{S.f.resp=e.target.value;render();});
-  $('#fTipo').addEventListener('change',e=>{S.f.tipo=e.target.value;render();});
-  $('#fDepto').addEventListener('change',e=>{S.f.depto=e.target.value;render();});
-  bindTheme();
-  $('#pForm').tipo&&mountCombo($('#pForm').tipo,()=>uniqVals([...TIPOS_BASE,...S.projects.map(p=>p.tipo)]));
-  mountCombo($('#pForm').contactoDepto,()=>allDeptos());
-  $('#btnNew').addEventListener('click',()=>openForm());
-  $('#fCancel').addEventListener('click',()=>$('#formDlg').close());
-  $('#pForm').addEventListener('submit',submitForm);
-  $('#pForm').estado.addEventListener('change',syncCierreField);
-  $('#mCancel').addEventListener('click',()=>$('#mejDlg').close());
-  $('#adjClose').addEventListener('click',()=>$('#adjDlg').close());
-  $('#mForm').addEventListener('submit',submitMejora);
-
-  const view=$('#view');
-  view.addEventListener('click',e=>{
-    const c=e.target.closest('.card');if(c){openDetail(c.dataset.id);return;}
-    const o=e.target.closest('[data-open]');if(o){openDetail(o.dataset.open);return;}
-    if(e.target.id==='emptyNew')openForm();
-    if(e.target.id==='emptyDemo')startDemo();
-    if(e.target.id==='clrF'){S.f={q:'',resp:'',tipo:'',depto:''};$('#fQ').value='';render();}
-  });
-  view.addEventListener('keydown',e=>{const c=e.target.closest('.card');if(c&&(e.key==='Enter'||e.key===' ')){e.preventDefault();openDetail(c.dataset.id);}});
-  view.addEventListener('change',e=>{if(e.target.id==='tlDone'){S.showDone=e.target.checked;render();}if(e.target.id==='tlPhases'){S.showPhases=e.target.checked;render();}});
-
-  let dragId=null;
-  view.addEventListener('dragstart',e=>{const c=e.target.closest('.card');if(!c||!S.canWrite)return;dragId=c.dataset.id;c.classList.add('dragging');try{e.dataTransfer.setData('text/plain',dragId);e.dataTransfer.effectAllowed='move';}catch(_){}});
-  view.addEventListener('dragend',e=>{const c=e.target.closest('.card');if(c)c.classList.remove('dragging');document.querySelectorAll('.col.over').forEach(x=>x.classList.remove('over'));dragId=null;});
-  view.addEventListener('dragover',e=>{const col=e.target.closest('.col');if(!col||!dragId)return;e.preventDefault();document.querySelectorAll('.col.over').forEach(x=>{if(x!==col)x.classList.remove('over');});col.classList.add('over');});
-  view.addEventListener('dragleave',e=>{const col=e.target.closest('.col');if(col&&!col.contains(e.relatedTarget))col.classList.remove('over');});
-  view.addEventListener('drop',e=>{const col=e.target.closest('.col');if(!col||!dragId)return;e.preventDefault();col.classList.remove('over');const id=dragId;dragId=null;moveTo(id,col.dataset.estado);});
-
-  const dlg=$('#detailDlg'),body=$('#detailBody');
-  $('#dClose').addEventListener('click',closeDetail);
-  dlg.addEventListener('close',()=>{S.openId=null;if(location.hash.startsWith('#proyecto-'))location.hash=S.view;});
-  dlg.addEventListener('click',e=>{if(e.target!==dlg)return;const r=dlg.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeDetail();});
-  $('#dEstado').addEventListener('change',e=>{const id=S.openId,val=e.target.value;const p=getP(id);e.target.value=estadoOf(p);syncSelect(e.target);moveTo(id,val);});
-  $('#dEdit').addEventListener('click',()=>openForm(S.openId));
-  $('#dDelete').addEventListener('click',async()=>{const p=getP(S.openId);if(!p)return;const nAdj=arr(p.adjuntos).length;if(await confirmAsk(`¿Eliminar “${p.nombre}”? Se borran también sus módulos, fases, mejoras, notas${nAdj?` y ${nAdj} ${nAdj===1?'archivo adjunto':'archivos adjuntos'}`:''}, y no se puede deshacer.`,'Eliminar proyecto')){const id=p.id,rutas=arr(p.adjuntos).map(x=>x.ruta).filter(Boolean);closeDetail();removeProject(id);if(rutas.length&&sb&&!S.demo)sb.storage.from(BUCKET).remove(rutas).catch(()=>{});}});
-  body.addEventListener('focusout',()=>{setTimeout(()=>{if(S.detailDirty&&!body.contains(document.activeElement))renderDetail();},0);});
-  body.addEventListener('toggle',e=>{const d=e.target;if(d.matches&&d.matches('details.mod')){if(d.open)S.closedMods.delete(d.dataset.mod);else S.closedMods.add(d.dataset.mod);}},true);
-
-  const scopeOf=el=>{const s=el.closest('[data-scope]');return s?s.dataset.scope:'';};
-  body.addEventListener('click',async e=>{
-    const id=S.openId;
-    if(e.target.id==='dCloseProj'){editProject(id,p=>{const last=lastDoneDate(p);setEstado(p,'terminado');if(last)p.fechaCierre=last;if(!p.fechaInicio||parseD(p.fechaInicio)>parseD(p.fechaCierre))p.fechaInicio=p.fechaCierre;});return;}
-    if(e.target.id==='dMejNew'){openMejora(id);return;}
-    if(e.target.id==='dAdj'){openAdjuntar(id);return;}
-    const adl=e.target.closest('[data-adj-dl]');if(adl){downloadAdj(id,adl.dataset.adjDl);return;}
-    const adel=e.target.closest('[data-adj-del]');if(adel){deleteAdj(id,adel.dataset.adjDel);return;}
-    const st=e.target.closest('[data-fase-st]');
-    if(st){const i=+st.dataset.faseSt,sc=scopeOf(st);editProject(id,p=>cyclePhase(p,sc,i));return;}
-    const fd=e.target.closest('[data-fase-del]');
-    if(fd){const i=+fd.dataset.faseDel,sc=scopeOf(fd);const fs0=fasesRef(clone(getP(id)||{}),sc);const f=fs0&&fs0[i];if(!f)return;
-      if(await confirmAsk(`¿Eliminar la fase “${f.nombre}”?`,'Eliminar fase'))editProject(id,p=>{const fs=fasesRef(p,sc);const k=fs?fs.findIndex(x=>x.id===f.id):-1;if(k<0)return false;fs.splice(k,1);if(sc)syncModule(getMod(p,sc));});return;}
-    const md=e.target.closest('[data-mod-del]');
-    if(md){const mid=md.dataset.modDel;const m=getMod(getP(id)||{},mid);if(!m)return;
-      if(await confirmAsk(`¿Eliminar el módulo “${m.nombre}” y sus fases?`,'Eliminar módulo'))editProject(id,p=>{p.modulos=mods(p).filter(x=>x.id!==mid);});return;}
-    const mc=e.target.closest('[data-mej-close]');
-    if(mc){const jid=mc.dataset.mejClose;editProject(id,p=>{const j=arr(p.mejoras).find(x=>x.id===jid);if(!j)return false;j.cierre=todayIso();if(estadoOf(p)==='mejoras'&&!openMej(p).length)setEstado(p,'terminado');});return;}
-    const mdel=e.target.closest('[data-mej-del]');
-    if(mdel){const jid=mdel.dataset.mejDel;if(await confirmAsk('¿Eliminar esta mejora? También desaparece del cronograma.','Eliminar mejora'))editProject(id,p=>{p.mejoras=arr(p.mejoras).filter(x=>x.id!==jid);if(estadoOf(p)==='mejoras'&&!openMej(p).length)setEstado(p,'terminado');});return;}
-    const nd2=e.target.closest('[data-note-del]');
-    if(nd2){const nid=nd2.dataset.noteDel;if(await confirmAsk('¿Eliminar esta nota de la bitácora?','Eliminar nota'))editProject(id,q=>{q.notas=arr(q.notas).filter(x=>x.id!==nid);});}
-  });
-  body.addEventListener('change',e=>{
-    const id=S.openId,t=e.target;
-    if(t.dataset.modField){
-      const mid=t.closest('[data-mod]').dataset.mod,k=t.dataset.modField,val=t.value.trim();
-      if(k==='nombre'&&!val){t.value=(getMod(getP(id),mid)||{}).nombre||'';return;}
-      if((k==='fechaInicio'||k==='fechaCierre')&&val&&parseD(val)>today()){t.value=(getMod(getP(id),mid)||{})[k]||'';flash('fecha','Las fechas no pueden ser futuras.');return;}
-      editProject(id,p=>{const m=getMod(p,mid);if(!m)return false;
-        if(k==='estado'){setEstado(m,val);if(val!=='espera')touchStart(p);}
-        else m[k]=val;});
+/* ---------- Eventos de la página del proyecto ---------- */
+function bindProject(){
+  const box=$('#projectView');
+  box.addEventListener('toggle',e=>{const d=e.target;if(d.matches&&d.matches('details.mod')){if(d.open)S.modOpen.add(d.dataset.mod);else S.modOpen.delete(d.dataset.mod);}},true);
+  box.addEventListener('change',e=>{if(e.target.id==='pgEstado'){const v=e.target.value;e.target.value=estadoOf(rowOf(S.route.id).p);Listas.syncSelect(e.target);moveTo(S.route.id,v);}});
+  box.addEventListener('click',async e=>{
+    const id=S.route.id,t=e.target;
+    const act=t.closest('[data-act]');
+    if(act){
+      const a=act.dataset.act;
+      if(a==='edit')openProjectForm(id);
+      else if(a==='block')openBlock(id);
+      else if(a==='unblock')openUnblock(id);
+      else if(a==='tent')openTentativa(id);
+      else if(a==='note')openNote(id);
+      else if(a==='attach')openAdjuntar(id);
+      else if(a==='mejora')openMejora(id);
+      else if(a==='addmod')openModuleForm(id);
+      else if(a==='histmore'){S.hist.limit+=50;loadHistory(id);}
+      else if(a==='restore'){if(await setTrash(id,false))render();}
+      else if(a==='finish')mutate(id,p=>{const last=lastDoneDate(p);setEstado(p,'terminado');if(last)p.fechaCierre=last;if(!p.fechaInicio||parseD(p.fechaInicio)>parseD(p.fechaCierre))p.fechaInicio=p.fechaCierre;},{toast:'Proyecto terminado'});
+      else if(a==='more'){
+        const r=rowOf(id),items=[{label:'Exportar a PDF',fn:()=>printProject(id)}];
+        if(S.isAdmin&&r&&!r.eliminado_en)items.push({sep:true},{label:'Enviar a la papelera',danger:true,fn:async()=>{
+          if(!await confirmAsk(`¿Enviar "${r.p.nombre}" a la papelera? Se puede restaurar durante ${CFG.diasPapelera} días.`,'Enviar a la papelera',{danger:true}))return;
+          if(await setTrash(id,true))go(S.lastBoard);
+        }});
+        Listas.openMenu(act,items,{alignRight:true});
+      }
       return;
     }
-    const sc=scopeOf(t);
-    const setF=(i,k,val)=>editProject(id,p=>{const fs=fasesRef(p,sc);const f=fs&&fs[i];if(!f)return false;f[k]=val;if(sc)syncModule(getMod(p,sc));});
-    if(t.dataset.faseName!==undefined){const i=+t.dataset.faseName,val=t.value.trim();if(val)setF(i,'nombre',val);else{const fs=fasesRef(clone(getP(id)),sc);t.value=fs&&fs[i]?fs[i].nombre:'';}}
-    else if(t.dataset.faseIni!==undefined||t.dataset.faseFin!==undefined){
-      const isIni=t.dataset.faseIni!==undefined,i=+(isIni?t.dataset.faseIni:t.dataset.faseFin);
-      const fs=fasesRef(clone(getP(id)),sc),f=fs&&fs[i];if(!f)return;
-      const ini=isIni?t.value:f.inicio,fin=isIni?f.fin:t.value;
-      if(!t.value||parseD(t.value)>today()||(ini&&fin&&parseD(fin)<parseD(ini))){t.value=isIni?(f.inicio||''):(f.fin||'');flash('fecha','Revisa la fecha: no puede ser futura ni quedar el fin antes del inicio.');return;}
-      setF(i,isIni?'inicio':'fin',t.value);
+    const me=t.closest('[data-mod-edit]');if(me){e.preventDefault();openModuleForm(id,me.dataset.modEdit);return;}
+    const sa=t.closest('[data-sec-add]');if(sa){e.preventDefault();openSectionForm(id,sa.dataset.secAdd);return;}
+    const se=t.closest('[data-sec-edit]');if(se){openSectionForm(id,se.dataset.scope,se.dataset.secEdit);return;}
+    const sc=t.closest('[data-sec-cycle]');if(sc){
+      const scope=sc.dataset.scope,sid=sc.dataset.secCycle;
+      const l=fasesRef(clone(rowOf(id).p),scope)||[],x=l.find(z=>z.id===sid);if(!x)return;
+      const next=SEC_NEXT[SEC_L[x.estado]?x.estado:'pendiente'];
+      mutate(id,q=>setSecState(q,scope,sid,next),{toast:`Sección "${x.nombre}": ${SEC_L[next]}`});return;
     }
-  });
-  body.addEventListener('keydown',e=>{const d=e.target.dataset||{};if(e.key==='Enter'&&e.target.tagName==='INPUT'&&(d.faseName!==undefined||d.modField)){e.preventDefault();e.target.blur();}});
-  body.addEventListener('submit',e=>{
-    e.preventDefault();const id=S.openId,fm=e.target;
-    if(fm.dataset.addPhase!==undefined){
-      const sc=fm.dataset.addPhase,n=fm.nombre.value.trim();if(!n){fm.nombre.focus();return;}
-      const ph={id:uid('f'),nombre:n,estado:'pendiente',inicio:'',fin:''};
-      fm.reset();fm.nombre.blur();
-      editProject(id,p=>{const fs=fasesRef(p,sc);if(!fs)return false;fs.push(ph);if(sc){const m=getMod(p,sc);if(modDone(m)){m.estado='progreso';delete m.fechaCierre;}}});
-      setTimeout(()=>{const x=body.querySelector(`[data-add-phase="${CSS.escape(sc)}"]`);if(x)x.nombre.focus();},50);
-    }else if(fm.id==='addMod'){
-      const n=fm.nombre.value.trim();if(!n){fm.nombre.focus();return;}
-      const m={id:uid('m'),nombre:n,responsables:[],estado:'espera',fechaInicio:'',fases:[]};
-      fm.reset();fm.nombre.blur();
-      editProject(id,p=>{p.modulos=mods(p).concat(m);});
-    }else if(fm.id==='addNote'){
-      const t=fm.t.value.trim();if(!t){fm.t.focus();return;}
-      const nt={id:uid('n'),texto:t,fecha:new Date().toISOString()};if(S.userId){nt.autor=S.userId;nt.autorNombre=S.userName;}
-      fm.t.value='';fm.t.blur();
-      editProject(id,p=>{p.notas=arr(p.notas).concat(nt).slice(-300);});
+    const mc=t.closest('[data-mej-close]');if(mc){
+      if(!await confirmAsk('¿Cerrar esta mejora? Si no quedan otras abiertas, el proyecto vuelve a Terminado.','Cerrar mejora'))return;
+      const jid=mc.dataset.mejClose;
+      mutate(id,p=>{const j=arr(p.mejoras).find(x=>x.id===jid);if(!j)return false;j.cierre=todayIso();if(estadoOf(p)==='mejoras'&&!openMej(p).length)setEstado(p,'terminado');},{toast:'Mejora cerrada'});return;
     }
+    const nd2=t.closest('[data-note-del]');if(nd2){
+      if(!await confirmAsk('¿Eliminar esta nota de la bitácora?','Eliminar nota',{danger:true}))return;
+      const nid=nd2.dataset.noteDel;mutate(id,q=>{q.notas=arr(q.notas).filter(x=>x.id!==nid);},{toast:'Nota eliminada'});return;
+    }
+    const adl=t.closest('[data-adj-dl]');if(adl){downloadAdj(id,adl.dataset.adjDl);return;}
+    const adel=t.closest('[data-adj-del]');if(adel){deleteAdj(id,adel.dataset.adjDel);return;}
   });
-
-  window.addEventListener('hashchange',applyHash);
-  const mq=window.matchMedia('(prefers-color-scheme: dark)');
-  const rerenderCharts=()=>{if(S.view==='indicadores')render();};
-  if(mq.addEventListener)mq.addEventListener('change',rerenderCharts);
-  new MutationObserver(rerenderCharts).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
-  // Las barras abiertas crecen con el día: refresca al cambiar de fecha
-  let lastDay=todayIso();
-  setInterval(()=>{if(todayIso()!==lastDay){lastDay=todayIso();render();}},60000);
-}
-function applyHash(){
-  const h=decodeURIComponent((location.hash||'').slice(1));
-  if(h.startsWith('proyecto-')){
-    const id=h.slice(9);
-    if(getP(id)){if(S.openId!==id||!$('#detailDlg').open)openDetail(id);}
-    else S.pendingOpen=id;
-    return;
-  }
-  const v=VIEWS.includes(h)?h:'tablero';
-  if($('#detailDlg').open)closeDetail();
-  if(v!==S.view){S.view=v;render();}else updateTabs();
 }
 
-/* ---------- Ejemplo ---------- */
-function demoData(){
-  const t=today(),d=n=>iso(addDays(t,n)),now=new Date().toISOString();
-  const F=(nombre,estado,a,b)=>({id:uid('f'),nombre,estado,inicio:a==null?'':d(a),fin:b==null?'':d(b)});
-  const M=(nombre,responsable,estado,a,c,fases)=>Object.assign({id:uid('m'),nombre,responsable,estado,fechaInicio:a==null?'':d(a),fases:fases||[]},c==null?{}:{fechaCierre:d(c)});
-  const P=o=>Object.assign({id:uid('p'),descripcion:'',fases:[],modulos:[],mejoras:[],notas:[],historial:[],creado:now,actualizado:now},o);
-  return [
-    P({nombre:'Portal RRHH',responsable:'Ana',contacto:{nombre:'Laura Garza',departamento:'Recursos Humanos'},tipo:'Portal',prioridad:'alta',estado:'progreso',fechaInicio:d(-90),
-      descripcion:'Portal de Recursos Humanos con varios módulos, cada uno con su propio avance.',
-      fases:[F('Diseño general del portal','hecha',-90,-70),F('Liberación general','pendiente')],
-      modulos:[
-        M('Vacaciones','Ana','terminado',-70,-20,[F('Formulario de solicitud','hecha',-70,-50),F('Aprobación de jefes','hecha',-49,-30),F('Reporte a jefes','hecha',-29,-20)]),
-        M('Movimiento de personal','Luis','progreso',-40,null,[F('Formulario digital','hecha',-40,-20),F('Flujo de autorización','curso',-19),F('Pruebas con RRHH','pendiente')]),
-        M('Aniversarios y cumpleaños','Carla','progreso',-50,null,[F('Generación de presentaciones','hecha',-50,-25),F('Ajustes de formato','curso',-5)]),
-        M('Catálogo de empleados','Jorge','espera',null,null)
-      ],
-      adjuntos:[{id:uid('a'),nombre:'Propuesta portal RRHH.pdf',tamano:2516582,tipo:'application/pdf',subidoEn:new Date(Date.now()-60*DAY).toISOString(),autorNombre:'Ana',ruta:'',demo:true},{id:uid('a'),nombre:'Flujo de vacaciones.xlsx',tamano:184320,tipo:'',subidoEn:new Date(Date.now()-25*DAY).toISOString(),autorNombre:'Ana',ruta:'',demo:true}],
-      notas:[{id:uid('n'),texto:'RRHH validó el módulo de vacaciones; ya está en uso.',fecha:new Date(Date.now()-18*DAY).toISOString()}]}),
-    P({nombre:'Reporte semanal de rechazos',responsable:'Ana',contacto:{nombre:'Roberto Treviño',departamento:'Calidad'},tipo:'Reporte',prioridad:'alta',estado:'progreso',fechaInicio:d(-30),descripcion:'Generar automáticamente el reporte de rechazos por línea cada lunes.',
-      fases:[F('Levantamiento','hecha',-30,-22),F('Extracción de datos','hecha',-21,-8),F('Diseño del reporte','curso',-7),F('Liberación','pendiente')]}),
-    P({nombre:'Control de calibraciones',responsables:[{id:'demo-carla',nombre:'Carla'},{id:'demo-jorge',nombre:'Jorge'}],contacto:{nombre:'Martha Salinas',departamento:'Metrología'},tipo:'Aplicación',prioridad:'media',estado:'progreso',fechaInicio:d(-60),
-      fases:[F('Inventario de equipos','hecha',-60,-40),F('Alertas de vencimiento','curso',-39),F('Reportes','pendiente')]}),
-    P({nombre:'Alertas de material retenido',responsable:'Jorge',tipo:'Automatización',prioridad:'alta',estado:'espera'}),
-    P({nombre:'Integración con ERP',responsable:'Luis',tipo:'Infraestructura',prioridad:'baja',estado:'espera'}),
-    P({nombre:'Tablero de costos de no calidad',responsable:'Ana',contacto:{nombre:'Roberto Treviño',departamento:'Calidad'},tipo:'Reporte',prioridad:'media',estado:'mejoras',fechaInicio:d(-110),fechaCierre:d(-45),
-      fases:[F('Extracción de costos','hecha',-110,-80),F('Primera versión','hecha',-79,-45)],
-      mejoras:[{id:uid('j'),descripcion:'Agregar el desglose por línea que pidió gerencia',inicio:d(-12),cierre:''}]}),
-    P({nombre:'Respaldo automático de bases',responsable:'Jorge',tipo:'Infraestructura',prioridad:'media',estado:'terminado',fechaInicio:d(-50),fechaCierre:d(-Math.min(3,t.getDate()-1)),
-      fases:[F('Script de respaldo','hecha',-50,-30),F('Programación diaria','hecha',-29,-Math.min(3,t.getDate()-1))]}),
-    P({nombre:'Estandarizar formato de auditoría',responsable:'Carla',tipo:'Mejora de proceso',prioridad:'media',estado:'terminado',fechaInicio:d(-95),fechaCierre:d(-38),
-      fases:[F('Revisión de formatos','hecha',-95,-70),F('Validación','hecha',-69,-38)],
-      mejoras:[{id:uid('j'),descripcion:'Agregar campo de evidencia fotográfica',inicio:d(-30),cierre:d(-22)}]})
+/* ===================== 7. Papelera ===================== */
+let purgedOnce=false;
+function renderTrash(){
+  const box=$('#trashView');
+  const back=`<a class="back" href="#${S.lastBoard}">${ICON.back}Volver al tablero</a>`;
+  if(!S.isAdmin){box.innerHTML=`<div class="pg">${back}<div class="empty"><h3>Solo para administradores</h3><p>La papelera la manejan los administradores del tablero.</p></div></div>`;return;}
+  if(!purgedOnce){purgedOnce=true;purgeExpired();}
+  const list=trashRows().sort((a,b)=>(b.eliminado_en||'').localeCompare(a.eliminado_en||''));
+  box.innerHTML=`<div class="pg">${back}
+    <header class="pg-head"><div class="pg-title"><h1>Papelera</h1><p class="pg-desc">Los proyectos enviados a la papelera se pueden restaurar durante ${CFG.diasPapelera} días; después se borran definitivamente con sus archivos.</p></div></header>
+    ${list.length?`<div class="trash">${list.map(r=>{const fin=addDays(new Date(r.eliminado_en),CFG.diasPapelera);return `<div class="trash-row">
+      <div><b>${esc(r.p.nombre||'Sin nombre')}</b><small>Enviado por ${esc(userNameOf(r.eliminado_por))} el ${esc(fmtDT(r.eliminado_en))}. Se borra el ${esc(fmtDL(iso(fin)))}.</small></div>
+      <a class="btn btn-sm btn-ghost" href="#proyecto/${encodeURIComponent(r.id)}">Ver</a>
+      <button type="button" class="btn btn-sm" data-restore="${esc(r.id)}">Restaurar</button>
+      <button type="button" class="btn btn-sm btn-danger" data-purge="${esc(r.id)}">Eliminar definitivamente</button></div>`;}).join('')}</div>`
+    :'<div class="empty"><h3>La papelera está vacía</h3><p>Aquí aparecen los proyectos que un administrador envía a la papelera.</p></div>'}
+  </div>`;
+}
+async function purgeExpired(){
+  const lim=Date.now()-CFG.diasPapelera*DAY;
+  for(const r of trashRows())if(new Date(r.eliminado_en).getTime()<lim)await purgeProject(r.id,true);
+}
+function bindTrash(){
+  $('#trashView').addEventListener('click',async e=>{
+    const rs=e.target.closest('[data-restore]');if(rs){setTrash(rs.dataset.restore,false);return;}
+    const pg=e.target.closest('[data-purge]');if(pg){
+      const r=rowOf(pg.dataset.purge);if(!r)return;
+      if(!await confirmAsk(`¿Eliminar "${r.p.nombre}" definitivamente? Se borran también sus ${arr(r.p.adjuntos).length} archivos y no se puede deshacer.`,'Eliminar definitivamente',{danger:true}))return;
+      purgeProject(r.id);
+    }
+  });
+}
+
+/* ===================== Exportar ===================== */
+function exportContext(list){
+  const filtros=[S.f.resp&&('Responsable: '+((allPeople().find(x=>x.id===S.f.resp)||{}).nombre||'')),S.f.tipo&&('Tipo: '+S.f.tipo),S.f.depto&&('Departamento: '+S.f.depto),
+    S.f.sit&&('Situación: '+$('#fSit').selectedOptions[0].textContent),S.f.q&&('Búsqueda: '+S.f.q)].filter(Boolean);
+  const situ=r=>[isBlocked(r.p)&&'Bloqueado',isStale(r)&&`Sin movimiento ${nd(sinMovDias(r))}`,tentVencida(r.p)&&'Cierre tentativo vencido'].filter(Boolean).join('; ');
+  const proyectos=list.map(r=>{const p=r.p;return {
+    'Proyecto':p.nombre||'','Estado':EST[estadoOf(p)].l,'Responsables':respText(p,SIN_RESP),'Tipo':p.tipo||'','Prioridad':PRIO_L[p.prioridad]||'Media',
+    'Se ve con':(p.contacto&&p.contacto.nombre)||'','Departamento':deptoOf(p),'Avance (%)':progress(p),
+    'Inicio':p.fechaInicio||'','Cierre tentativo':p.fechaTentativa||'','Cierre':closedP(p)?(p.fechaCierre||''):'',
+    'Módulos':mods(p).length,'Situación':situ(r),'Bloqueo':isBlocked(p)?[p.bloqueo.motivo,p.bloqueo.espera&&('esperando a '+p.bloqueo.espera)].filter(Boolean).join(', '):'',
+    'Última actividad':r.actualizado_en?iso(new Date(r.actualizado_en)):''};});
+  const modulos=[],secciones=[];
+  list.forEach(r=>{const p=r.p;
+    mods(p).forEach(m=>modulos.push({'Proyecto':p.nombre||'','Módulo':m.nombre||'','Estado':EST[estadoOf(m)].l,'Responsables':respText(m)||respText(p,SIN_RESP),'Avance (%)':modProgress(m),'Inicio':m.fechaInicio||'','Cierre':modDone(m)?(m.fechaCierre||''):''}));
+    const push=(f,mod)=>secciones.push({'Proyecto':p.nombre||'','Módulo':mod||'(general)','Sección':f.nombre||'','Estado':SEC_L[f.estado]||'Pendiente','Inicio':f.inicio||'','Terminó':f.fin||''});
+    arr(p.fases).forEach(f=>push(f,''));mods(p).forEach(m=>arr(m.fases).forEach(f=>push(f,m.nombre)));
+  });
+  const kp=$$('#kpis .kpi').map(k=>({t:k.querySelector('h2').textContent,v:k.querySelector('.val').textContent}));
+  return {titulo:'Tablero de proyectos — Equipo ERP',subtitulo:filtros.length?filtros.join(' · '):'Todos los proyectos',
+    generado:new Date(),proyectos,modulos,secciones,kpis:kp,nota:$('#methodNote').textContent};
+}
+async function exportExcel(){
+  try{toast('Preparando el Excel…','info');await TableroExport.excel(exportContext(filtered()));toast('Excel descargado');}
+  catch(e){toast('No se pudo generar el Excel: '+(e.message||e),'err');}
+}
+function printBoard(){TableroExport.printBoard(exportContext(filtered()));}
+function printProject(id){
+  const r=rowOf(id);if(!r)return;const p=r.p;
+  const secs=(fs,mod)=>arr(fs).map(f=>({'Módulo':mod||'(general)','Sección':f.nombre,'Estado':SEC_L[f.estado]||'Pendiente','Inicio':f.inicio?fmtD(f.inicio):'','Terminó':f.fin?fmtD(f.fin):''}));
+  TableroExport.printProject({
+    titulo:p.nombre||'Sin nombre',subtitulo:`${EST[estadoOf(p)].l}, avance ${progress(p)}%`,generado:new Date(),
+    hechos:[['Responsables',respText(p,'—')],['Tipo',p.tipo||'—'],['Prioridad',PRIO_L[p.prioridad]||'Media'],['Se ve con',contactoTxt(p)||'—'],
+      ['Inicio',fmtD(p.fechaInicio)],['Cierre tentativo',p.fechaTentativa?fmtD(p.fechaTentativa):'Sin definir'],['Cierre',closedP(p)?fmtD(p.fechaCierre):'—'],
+      ['Situación',[isBlocked(p)&&('Bloqueado: '+p.bloqueo.motivo),isStale(r)&&`Sin movimiento ${nd(sinMovDias(r))}`,tentVencida(p)&&'Cierre tentativo vencido'].filter(Boolean).join('; ')||'En orden']],
+    descripcion:p.descripcion||'',
+    tablas:[
+      {titulo:'Módulos',filas:mods(p).map(m=>({'Módulo':m.nombre,'Estado':EST[estadoOf(m)].l,'Responsables':respText(m)||respText(p,SIN_RESP),'Avance':modProgress(m)+'%','Inicio':fmtD(m.fechaInicio),'Cierre':modDone(m)?fmtD(m.fechaCierre):''}))},
+      {titulo:'Secciones',filas:secs(p.fases,'').concat(...mods(p).map(m=>secs(m.fases,m.nombre)))},
+      {titulo:'Cambios del cierre tentativo',filas:arr(p.cambiosTentativa).map(x=>({'De':x.de?fmtD(x.de):'—','A':fmtD(x.a),'Motivo':x.motivo||'Fecha inicial','Quién':x.autorNombre||'','Cuándo':x.fecha?fmtDT(x.fecha):''}))},
+      {titulo:'Mejoras',filas:arr(p.mejoras).map(m=>({'Mejora':m.descripcion,'Inicio':fmtD(m.inicio),'Cierre':m.cierre?fmtD(m.cierre):'Abierta'}))},
+      {titulo:'Bitácora',filas:arr(p.notas).slice().sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||'')).map(n=>({'Fecha':fmtDT(n.fecha),'Quién':n.autorNombre||'','Nota':n.texto}))},
+      {titulo:'Adjuntos',filas:arr(p.adjuntos).map(a=>({'Archivo':a.nombre,'Tamaño':fmtSize(a.tamano),'Subido':fmtDT(a.subidoEn),'Quién':a.autorNombre||''}))}
+    ],
+    nota:'Fuente: tablero de proyectos del equipo ERP (Supabase). Avance = secciones hechas entre secciones totales, incluyendo las de cada módulo. Cada cambio del cierre tentativo guarda su motivo.'
+  });
+}
+
+/* ===================== Menú de usuario y modo día/noche ===================== */
+const THEME_KEY='tablero-tema';
+function currentTheme(){const t=document.documentElement.getAttribute('data-theme');return t||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');}
+function toggleTheme(){
+  const next=currentTheme()==='dark'?'light':'dark';
+  document.documentElement.setAttribute('data-theme',next);
+  try{localStorage.setItem(THEME_KEY,next);}catch(e){}
+  if(S.route.name==='board'&&S.route.view==='indicadores')render();
+  toast(next==='dark'?'Modo noche activado':'Modo día activado','info');
+}
+function openUserMenu(){
+  const dark=currentTheme()==='dark';
+  const items=[
+    {label:dark?'Modo día':'Modo noche',icon:dark?ICON.sun:ICON.moon,fn:toggleTheme},
+    {label:'Cambiar contraseña',icon:ICON.key,fn:openPassword}
   ];
+  if(S.isAdmin)items.push({label:'Usuarios',icon:ICON.users,fn:openUsers},{label:`Papelera${trashRows().length?' ('+trashRows().length+')':''}`,icon:ICON.trash,fn:()=>go('papelera')});
+  items.push({sep:true},{label:'Cerrar sesión',icon:ICON.out,danger:true,fn:()=>sb.auth.signOut()});
+  Listas.openMenu($('#userBtn'),items,{alignRight:true});
 }
-function startDemo(){
-  S.demo=true;S.projects=demoData();
-  notice('demo','info','Estás viendo proyectos de ejemplo. Puedes moverlos y editarlos, pero no se guardan.',[{label:'Salir del ejemplo',fn:stopDemo}]);
-  render();
-}
-function stopDemo(){
-  S.demo=false;closeDetail();
-  S.projects=S.dbProjects;
-  clearNotice('demo');render();
+function setUserUI(){
+  const b=$('#userBtn');b.hidden=!S.userId;
+  $('#userName').textContent=S.userName||'';
+  $('#userIni').textContent=(S.userName||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
+  b.setAttribute('aria-label',`${S.userName}: opciones de la cuenta`);
 }
 
-/* ---------- Arranque con Supabase ---------- */
-function isNetErr(e){return !!e&&(e.name==='TypeError'||/fetch|network/i.test(e.message||''));}
-/* Bloquea el arranque si alguien pone por error una llave secreta en config.js */
-function isSecretKey(k){
-  if(/^sb_secret_/i.test(k))return true;
-  const parts=k.split('.');if(parts.length!==3)return false;
-  try{const b=parts[1].replace(/-/g,'+').replace(/_/g,'/');const pl=JSON.parse(atob(b+'='.repeat((4-b.length%4)%4)));return pl.role==='service_role';}catch(e){return false;}
-}
-async function sbSave(p){const {error}=await sb.from('proyectos').upsert({id:p.id,data:clone(p)});if(error)throw error;}
-async function sbDelete(id){const {error}=await sb.from('proyectos').delete().eq('id',id);if(error)throw error;}
-function rowToP(r){return Object.assign({},r.data||{},{id:r.id});}
-function upsertDb(p){const i=S.dbProjects.findIndex(x=>x.id===p.id);if(i>=0)S.dbProjects[i]=p;else S.dbProjects.push(p);}
-function openPending(){if(S.pendingOpen&&getP(S.pendingOpen)){const id=S.pendingOpen;S.pendingOpen=null;openDetail(id);}}
-function showConfigError(msg){$('#login').hidden=true;$('#kpis').innerHTML='';$('#view').innerHTML=`<div class="empty"><h3>Falta configuración</h3><p>${esc(msg)}</p></div>`;}
-function showLogin(){
-  $('#login').hidden=false;$('#loginForm').hidden=false;$('#pwdForm').hidden=true;
-  ['#btnLogout','#btnPwd','#btnUsers'].forEach(s=>$(s).hidden=true);$('#userBox').textContent='';
-  setTimeout(()=>{const e=$('#lUser');if(e&&!e.value)e.focus();},50);
-}
-let pwdForced=false;
-function showPwd(forced,user){
-  pwdForced=forced;
-  $('#login').hidden=false;$('#loginForm').hidden=true;$('#pwdForm').hidden=false;
-  $('#pErr').hidden=true;$('#pNew').value='';$('#pNew2').value='';
-  $('#pwdTitle').textContent=forced?'Cambia tu contraseña':'Cambiar mi contraseña';
-  $('#pwdIntro').textContent=forced?'Estás entrando con una contraseña temporal. Elige una nueva para continuar.':'Escribe tu nueva contraseña.';
-  $('#pBtn').textContent=forced?'Guardar y entrar':'Guardar';
-  $('#pCancel').textContent=forced?'Salir':'Cancelar';
-  const md=(user&&user.user_metadata)||{};$('#pwdUser').value=md.usuario||'';
-  setTimeout(()=>$('#pNew').focus(),50);
-}
-function toEmail(u){u=u.trim().toLowerCase();return u.includes('@')?u:`${u}@${DOMINIO}`;}
+/* ===================== Usuarios (administradores) ===================== */
+function callFnName(){return 'usuarios';}
 async function callFn(accion,extra){
-  const {data,error}=await sb.functions.invoke('usuarios',{body:Object.assign({accion},extra||{})});
+  const {data,error}=await sb.functions.invoke(callFnName(),{body:Object.assign({accion},extra||{})});
   if(error){
     let m='No se pudo completar la operación. Inténtalo otra vez.';
     try{const j=await error.context.json();if(j&&j.error)m=j.error;}
@@ -1186,72 +1367,14 @@ async function callFn(accion,extra){
   }
   return data||{};
 }
-let currentUid=null;
-async function startData(user){
-  if(currentUid===user.id)return;
-  currentUid=user.id;
-  S.userId=user.id;
-  const md=user.user_metadata||{};
-  S.userName=(md.nombre||md.usuario||(user.email||'').split('@')[0]||'').trim();
-  $('#login').hidden=true;$('#userBox').textContent=S.userName;$('#btnLogout').hidden=false;$('#btnPwd').hidden=false;
-  S.mode='db';S.loaded=false;render();
-  loadTimer=setTimeout(()=>{if(!S.loaded)notice('slow','warn','La base de datos tarda en responder. El tablero se llenará en cuanto conteste.');},10000);
-  try{
-    const [{data:ok},{data:nm},{data:adm}]=await Promise.all([sb.rpc('es_del_equipo'),sb.rpc('mi_nombre'),sb.rpc('soy_admin')]);
-    if(ok===false)notice('noteam','warn','Tu usuario no está dado de alta en el equipo, así que no puedes ver ni guardar proyectos. Pide al administrador que te agregue.');
-    if(nm){S.userName=nm;$('#userBox').textContent=nm;}
-    S.isAdmin=adm===true;$('#btnUsers').hidden=!S.isAdmin;
-    await refreshTeam();
-  }catch(e){}
-  try{
-    const {data,error}=await sb.from('proyectos').select('id,data').order('creado_en',{ascending:true});
-    if(error)throw error;
-    S.dbProjects.length=0;(data||[]).forEach(r=>S.dbProjects.push(rowToP(r)));
-  }catch(e){
-    notice('dberr','warn','No se pudieron cargar los proyectos. Revisa tu conexión y recarga la página.');
-  }
-  clearTimeout(loadTimer);clearNotice('slow');
-  S.loaded=true;if(!S.demo)S.projects=S.dbProjects;
-  render();openPending();
-  channel=sb.channel('proyectos-cambios')
-    .on('postgres_changes',{event:'*',schema:'public',table:'proyectos'},payload=>{
-      if(payload.eventType==='DELETE'){const id=payload.old&&payload.old.id;const i=S.dbProjects.findIndex(x=>x.id===id);if(i>=0)S.dbProjects.splice(i,1);}
-      else if(payload.new&&payload.new.id){upsertDb(rowToP(payload.new));}
-      if(!S.demo)S.projects=S.dbProjects;
-      render();
-    })
-    .subscribe(status=>{
-      if(status==='SUBSCRIBED')clearNotice('rt');
-      else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')notice('rt','warn','Sin actualización en vivo: recarga la página para ver los cambios de los demás.');
-    });
-}
-async function refreshTeam(){
-  try{const {data,error}=await sb.rpc('lista_equipo');if(!error&&Array.isArray(data))TEAM=data.map(r=>({id:r.user_id,usuario:r.usuario,nombre:r.nombre}));}catch(e){}
-}
-async function stopData(){
-  currentUid=null;
-  if(channel){try{await sb.removeChannel(channel);}catch(e){}channel=null;}
-  S.dbProjects.length=0;if(!S.demo)S.projects=S.dbProjects;
-  S.loaded=false;S.mode='loading';S.userId=null;S.userName='';S.isAdmin=false;TEAM=[];
-  closeDetail();if($('#usrDlg').open)$('#usrDlg').close();if($('#adjDlg').open)$('#adjDlg').close();Object.keys(NOTICES).forEach(clearNotice);
-  render();
-}
-function handleSession(session){
-  if(!session||!session.user){stopData();showLogin();return;}
-  const u=session.user;
-  if(u.app_metadata&&u.app_metadata.debe_cambiar){if(currentUid)stopData();showPwd(true,u);return;}
-  if(!$('#pwdForm').hidden&&!pwdForced)return; // cambio voluntario en curso
-  startData(u);
-}
-
-/* ---------- Usuarios (solo administradores) ---------- */
+function openUsers(){$('#uErr').hidden=true;$('#uTemp').hidden=true;$('#uForm').reset();$('#usrDlg').showModal();loadUsers();}
 function showTemp(usuario,pass){
   const box=$('#uTemp');
   box.innerHTML=`<p>Contraseña temporal de <b>${esc(usuario)}</b>:</p>
-    <div class="pw"><code id="uTempPw">${esc(pass)}</code><button class="btn btn-sm" type="button" id="uCopy">Copiar</button></div>
+    <div class="pw"><code>${esc(pass)}</code><button class="btn btn-sm" type="button" id="uCopy">Copiar</button></div>
     <small>Entrégasela en persona o por un medio privado. No se vuelve a mostrar; al entrar se le pedirá cambiarla.</small>`;
   box.hidden=false;
-  $('#uCopy').onclick=async()=>{try{await navigator.clipboard.writeText(pass);$('#uCopy').textContent='Copiada';}catch(e){$('#uCopy').textContent='Selecciónala y cópiala';}};
+  $('#uCopy').onclick=async()=>{try{await navigator.clipboard.writeText(pass);toast('Contraseña copiada');}catch(e){toast('Selecciónala y cópiala a mano','info');}};
 }
 function renderUsers(list){
   const box=$('#uList');
@@ -1265,12 +1388,11 @@ function renderUsers(list){
 }
 async function loadUsers(){
   const box=$('#uList');box.innerHTML='<p class="hint u-hint">Cargando usuarios…</p>';
-  try{const r=await callFn('listar');renderUsers(r.usuarios||[]);refreshTeam().then(()=>render());}
+  try{const r=await callFn('listar');renderUsers(r.usuarios||[]);refreshTeam().then(render);}
   catch(e){box.innerHTML='';$('#uErr').textContent=e.message;$('#uErr').hidden=false;}
 }
 function bindUsers(){
   const dlg=$('#usrDlg');
-  $('#btnUsers').addEventListener('click',()=>{$('#uErr').hidden=true;$('#uTemp').hidden=true;$('#uForm').reset();dlg.showModal();loadUsers();});
   $('#uClose').addEventListener('click',()=>dlg.close());
   dlg.addEventListener('close',()=>{$('#uTemp').innerHTML='';$('#uTemp').hidden=true;});
   $('#uForm').addEventListener('submit',async e=>{
@@ -1280,7 +1402,7 @@ function bindUsers(){
     if(!/^[a-z0-9][a-z0-9._-]{2,19}$/.test(usuario)){err.textContent='Usuario no válido: de 3 a 20 caracteres; solo letras minúsculas, números, punto, guion o guion bajo.';err.hidden=false;f.usuario.focus();return;}
     if(!nombre){err.textContent='Escribe el nombre de la persona.';err.hidden=false;f.nombre.focus();return;}
     btn.disabled=true;btn.textContent='Creando…';
-    try{const r=await callFn('crear',{usuario,nombre,es_admin:f.es_admin.checked});f.reset();showTemp(r.usuario,r.temporal);loadUsers();}
+    try{const r=await callFn('crear',{usuario,nombre,es_admin:f.es_admin.checked});f.reset();showTemp(r.usuario,r.temporal);toast('Usuario creado');loadUsers();}
     catch(x){err.textContent=x.message;err.hidden=false;}
     btn.disabled=false;btn.textContent='Crear usuario';
   });
@@ -1290,18 +1412,71 @@ function bindUsers(){
     err.hidden=true;
     if(rs){
       const name=rs.dataset.uName;
-      if(!await confirmAsk(`¿Generar una contraseña temporal nueva para “${name}”? La actual deja de servir y tendrá que cambiarla al entrar.`,'Generar temporal'))return;
-      try{const r=await callFn('restablecer',{user_id:rs.dataset.uReset});showTemp(r.usuario,r.temporal);loadUsers();}
+      if(!await confirmAsk(`¿Generar una contraseña temporal nueva para "${name}"? La actual deja de servir y tendrá que cambiarla al entrar.`,'Generar temporal'))return;
+      try{const r=await callFn('restablecer',{user_id:rs.dataset.uReset});showTemp(r.usuario,r.temporal);toast('Contraseña temporal generada');loadUsers();}
       catch(x){err.textContent=x.message;err.hidden=false;}
     }else{
       const name=dl.dataset.uName;
-      if(!await confirmAsk(`¿Dar de baja a “${name}”? Ya no podrá entrar al tablero. Sus proyectos y notas se conservan.`,'Dar de baja'))return;
-      try{await callFn('baja',{user_id:dl.dataset.uDel});$('#uTemp').hidden=true;loadUsers();}
+      if(!await confirmAsk(`¿Dar de baja a "${name}"? Ya no podrá entrar al tablero. Sus proyectos y notas se conservan.`,'Dar de baja',{danger:true}))return;
+      try{await callFn('baja',{user_id:dl.dataset.uDel});$('#uTemp').hidden=true;toast('Usuario dado de baja');loadUsers();}
       catch(x){err.textContent=x.message;err.hidden=false;}
     }
   });
 }
 
+/* ===================== Sesión ===================== */
+function showConfigError(msg){$('#login').hidden=true;$('#boardView').hidden=false;$('#kpis').innerHTML='';$('#view').innerHTML=`<div class="empty"><h3>Falta configuración</h3><p>${esc(msg)}</p></div>`;}
+function showLogin(){
+  $('#login').hidden=false;$('#loginForm').hidden=false;$('#pwdForm').hidden=true;
+  setTimeout(()=>{const e=$('#lUser');if(e&&!e.value)e.focus();},50);
+}
+function showForcedPwd(user){
+  $('#login').hidden=false;$('#loginForm').hidden=true;$('#pwdForm').hidden=false;
+  $('#pErr').hidden=true;$('#pNew').value='';$('#pNew2').value='';
+  const md=(user&&user.user_metadata)||{};$('#pwdUser').value=md.usuario||'';
+  setTimeout(()=>$('#pNew').focus(),50);
+}
+function toEmail(u){u=u.trim().toLowerCase();return u.includes('@')?u:`${u}@${String(CFG.dominioUsuarios).trim().toLowerCase()}`;}
+let currentUid=null;
+async function startData(user){
+  if(currentUid===user.id)return;
+  currentUid=user.id;
+  S.userId=user.id;
+  const md=user.user_metadata||{};
+  S.userName=(md.nombre||md.usuario||(user.email||'').split('@')[0]||'').trim();
+  $('#login').hidden=true;setUserUI();
+  S.loaded=false;render();
+  loadTimer=setTimeout(()=>{if(!S.loaded)notice('slow','warn','La base de datos tarda en responder. El tablero se llenará en cuanto conteste.');},10000);
+  try{
+    const [{data:ok},{data:nm},{data:adm}]=await Promise.all([sb.rpc('es_del_equipo'),sb.rpc('mi_nombre'),sb.rpc('soy_admin')]);
+    if(ok===false)notice('noteam','warn','Tu usuario no está dado de alta en el equipo, así que no puedes ver ni guardar proyectos. Pide al administrador que te agregue.');
+    if(nm){S.userName=nm;setUserUI();}
+    S.isAdmin=adm===true;
+    await refreshTeam();
+  }catch(e){}
+  try{await loadAll();}
+  catch(e){notice('dberr','warn',/editores|version|eliminado/.test(e.message||'')?'Falta correr actualizacion_v2_supabase.sql en Supabase. Pide al administrador que lo haga.':'No se pudieron cargar los proyectos. Revisa tu conexión y recarga la página.');}
+  clearTimeout(loadTimer);clearNotice('slow');
+  S.loaded=true;render();
+  if(S.route.name==='project')loadHistory(S.route.id);
+  subscribe();
+}
+async function stopData(){
+  currentUid=null;
+  if(channel){try{await sb.removeChannel(channel);}catch(e){}channel=null;}
+  S.rows.clear();S.loaded=false;S.userId=null;S.userName='';S.isAdmin=false;S.team=[];purgedOnce=false;
+  ['#modal','#usrDlg','#adjDlg','#confirmDlg'].forEach(s=>{const d=$(s);if(d.open)d.close();});
+  Object.keys(NOTICES).forEach(clearNotice);
+  setUserUI();render();
+}
+let pwdForced=false;
+function handleSession(session){
+  if(!session||!session.user){stopData();showLogin();return;}
+  const u=session.user;
+  if(u.app_metadata&&u.app_metadata.debe_cambiar){pwdForced=true;if(currentUid)stopData();showForcedPwd(u);return;}
+  pwdForced=false;
+  startData(u);
+}
 function bindLogin(){
   $('#loginForm').addEventListener('submit',async e=>{
     e.preventDefault();
@@ -1322,48 +1497,90 @@ function bindLogin(){
     err.hidden=true;
     const bad=a.length<8?'La contraseña debe tener al menos 8 caracteres.':(!/[A-Za-z]/.test(a)||!/\d/.test(a))?'La contraseña debe tener letras y números.':(a!==b?'Las dos contraseñas no coinciden.':'');
     if(bad){err.textContent=bad;err.hidden=false;return;}
-    btn.disabled=true;const old=btn.textContent;btn.textContent='Guardando…';
+    btn.disabled=true;btn.textContent='Guardando…';
     try{
       await callFn('cambiar_password',{nueva:a});
       $('#pNew').value='';$('#pNew2').value='';
-      const wasForced=pwdForced;pwdForced=false;
-      $('#pwdForm').hidden=true;
-      await sb.auth.refreshSession();   // trae la sesión ya sin la marca de contraseña temporal
-      if(!wasForced){$('#login').hidden=true;flash('pwd','Tu contraseña se actualizó.');}
+      await sb.auth.refreshSession();
+      toast('Contraseña actualizada');
     }catch(x){err.textContent=x.message;err.hidden=false;}
-    btn.disabled=false;btn.textContent=old;
+    btn.disabled=false;btn.textContent='Guardar y entrar';
   });
-  $('#pCancel').addEventListener('click',()=>{if(pwdForced)sb.auth.signOut();else{$('#pwdForm').hidden=true;$('#login').hidden=true;}});
-  $('#btnPwd').addEventListener('click',async()=>{const {data}=await sb.auth.getUser();showPwd(false,data&&data.user);});
-  $('#btnLogout').addEventListener('click',()=>{if(S.demo)stopDemo();sb.auth.signOut();});
+  $('#pCancel').addEventListener('click',()=>sb.auth.signOut());
 }
-let DOMINIO='tablero-erp.local';
+
+/* ===================== Eventos generales ===================== */
+function bind(){
+  bindModal();bindProject();bindTrash();bindUsers();bindLogin();
+  $$('.tab').forEach(t=>t.addEventListener('click',()=>go(t.dataset.view)));
+  $('#fQ').addEventListener('input',e=>{S.f.q=e.target.value;render();});
+  $('#fResp').addEventListener('change',e=>{S.f.resp=e.target.value;render();});
+  $('#fTipo').addEventListener('change',e=>{S.f.tipo=e.target.value;render();});
+  $('#fDepto').addEventListener('change',e=>{S.f.depto=e.target.value;render();});
+  $('#fSit').addEventListener('change',e=>{S.f.sit=e.target.value;render();});
+  $('#btnNew').addEventListener('click',()=>openProjectForm());
+  $('#userBtn').addEventListener('click',openUserMenu);
+  $('#btnExport').addEventListener('click',e=>Listas.openMenu(e.currentTarget,[
+    {label:'Excel (.xlsx)',fn:exportExcel},{label:'PDF (imprimir o guardar)',fn:printBoard}],{alignRight:true}));
+  $('#adjClose').addEventListener('click',()=>$('#adjDlg').close());
+  const kpiSit=e=>{const k=e.target.closest('[data-sit]');if(k){S.f.sit=S.f.sit===k.dataset.sit?'':k.dataset.sit;render();}};
+  $('#kpis').addEventListener('click',kpiSit);
+  $('#kpis').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();kpiSit(e);}});
+
+  const view=$('#view');
+  view.addEventListener('click',e=>{
+    if(e.target.id==='emptyNew')openProjectForm();
+    if(e.target.id==='clrF'){S.f={q:'',resp:'',tipo:'',depto:'',sit:''};$('#fQ').value='';render();}
+    const tg=e.target.closest('[data-tog]');
+    if(tg){const set=tg.dataset.kind==='p'?S.tlOpen:S.tlModOpen,k=tg.dataset.tog;if(set.has(k))set.delete(k);else set.add(k);render();return;}
+    if(e.target.id==='tlAll'){
+      const ids=filtered().filter(r=>parseD(r.p.fechaInicio)).map(r=>r.p.id);
+      const allOpen=ids.length&&ids.every(id=>S.tlOpen.has(id));
+      if(allOpen){S.tlOpen.clear();S.tlModOpen.clear();}else ids.forEach(id=>S.tlOpen.add(id));
+      render();
+    }
+  });
+  view.addEventListener('change',e=>{if(e.target.id==='tlDone'){S.tlShowDone=e.target.checked;render();}});
+
+  // Arrastrar tarjetas entre columnas (solo quien puede editar)
+  let dragId=null;
+  view.addEventListener('dragstart',e=>{const c=e.target.closest('.card');if(!c||!canEdit(rowOf(c.dataset.id)))return;dragId=c.dataset.id;c.classList.add('dragging');try{e.dataTransfer.setData('text/plain',dragId);e.dataTransfer.effectAllowed='move';}catch(_){}});
+  view.addEventListener('dragend',e=>{const c=e.target.closest('.card');if(c)c.classList.remove('dragging');$$('.col.over').forEach(x=>x.classList.remove('over'));dragId=null;});
+  view.addEventListener('dragover',e=>{const col=e.target.closest('.col');if(!col||!dragId)return;e.preventDefault();$$('.col.over').forEach(x=>{if(x!==col)x.classList.remove('over');});col.classList.add('over');});
+  view.addEventListener('dragleave',e=>{const col=e.target.closest('.col');if(col&&!col.contains(e.relatedTarget))col.classList.remove('over');});
+  view.addEventListener('drop',e=>{const col=e.target.closest('.col');if(!col||!dragId)return;e.preventDefault();col.classList.remove('over');const id=dragId;dragId=null;moveTo(id,col.dataset.estado);});
+
+  window.addEventListener('hashchange',applyHash);
+  const mq=matchMedia('(prefers-color-scheme: dark)');
+  if(mq.addEventListener)mq.addEventListener('change',()=>{if(S.route.view==='indicadores')render();});
+  let lastDay=todayIso();
+  setInterval(()=>{if(todayIso()!==lastDay){lastDay=todayIso();render();}},60000);
+}
+
+/* ===================== Arranque ===================== */
+function isSecretKey(k){
+  if(/^sb_secret_/i.test(k))return true;
+  const parts=k.split('.');if(parts.length!==3)return false;
+  try{const b=parts[1].replace(/-/g,'+').replace(/_/g,'/');const pl=JSON.parse(atob(b+'='.repeat((4-b.length%4)%4)));return pl.role==='service_role';}catch(e){return false;}
+}
 function checkVersion(){
   const meta=document.querySelector('meta[name="app-version"]');
   const page=meta?meta.content:'(sin versión)';
   const txt=page===APP_VERSION?`Versión ${APP_VERSION}`:`Versión de la página ${page}, versión del código ${APP_VERSION}`;
-  document.querySelectorAll('[data-ver]').forEach(e=>e.textContent=txt);
-  try{console.info('Tablero de proyectos, versión '+APP_VERSION);}catch(e){}
-  if(page!==APP_VERSION){
-    showConfigError(`Se cargaron archivos de versiones distintas (página ${page}, código ${APP_VERSION}). Sube todos los archivos juntos y recarga con Ctrl + F5.`);
-    return false;
-  }
+  $$('[data-ver]').forEach(e=>e.textContent=txt);
+  $$('[data-dias]').forEach(e=>e.textContent=CFG.diasEstancado);
+  if(page!==APP_VERSION){showConfigError(`Se cargaron archivos de versiones distintas (página ${page}, código ${APP_VERSION}). Sube todos los archivos juntos y recarga con Ctrl + F5.`);return false;}
+  if(!window.Listas||!window.TableroExport){showConfigError('Falta subir listas.js o exportar.js. Sube todos los archivos juntos y recarga con Ctrl + F5.');return false;}
   return true;
 }
 async function init(){
   if(!checkVersion())return;
-  bind();applyWriteMode();
-  const h=decodeURIComponent((location.hash||'').slice(1));if(VIEWS.includes(h))S.view=h;else if(h.startsWith('proyecto-'))S.pendingOpen=h.slice(9);
-  S.projects=S.dbProjects;
-  render();
-  const cfg=window.TABLERO_CONFIG||{};
-  const url=String(cfg.supabaseUrl||'').trim(),key=String(cfg.supabaseKey||'').trim();
-  if(cfg.dominioUsuarios)DOMINIO=String(cfg.dominioUsuarios).trim().toLowerCase();
+  bind();applyHash();
+  const url=String(CFG.supabaseUrl||'').trim(),key=String(CFG.supabaseKey||'').trim();
   if(!url||!key||url.includes('TU-PROYECTO')||key.includes('TU_LLAVE')){showConfigError('Edita config.js con la URL del proyecto y la llave publicable de Supabase (ver README).');return;}
   if(isSecretKey(key)){showConfigError('config.js tiene una llave SECRETA. Quítala de inmediato, genera una nueva en Supabase y usa solo la llave publicable.');return;}
   if(!window.supabase||!window.supabase.createClient){showConfigError('No se pudo cargar la librería de Supabase. Revisa tu conexión a internet y recarga.');return;}
   sb=window.supabase.createClient(url,key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}});
-  bindLogin();bindUsers();
   sb.auth.onAuthStateChange((event,session)=>{setTimeout(()=>handleSession(session),0);});
 }
 init();

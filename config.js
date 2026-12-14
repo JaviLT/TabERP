@@ -8,6 +8,9 @@
   - supabaseKey: la llave PUBLICABLE (empieza con sb_publishable_…) o la "anon" de las llaves legacy.
   - dominioUsuarios: dominio interno con el que se guardan los usuarios cortos.
     Debe ser igual al de la función "usuarios" en Supabase. No se envían correos a este dominio.
+  - diasEstancado: días sin cambios para marcar un proyecto como "sin movimiento".
+  - diasPapelera: días que un proyecto queda en la papelera antes de borrarse.
+    Usa los mismos valores que en los secretos de la función "tareas".
 
   La llave publicable está hecha para ir en el navegador: por sí sola no da acceso a los datos,
   porque la base exige iniciar sesión y estar dado de alta en el equipo.
@@ -16,7 +19,9 @@
   de datos ni ninguna contraseña de usuario. Si la página detecta una llave secreta, no arranca.
 */
 window.TABLERO_CONFIG = {
-  supabaseUrl: "https://vjfqqbywfehgqquhmdbq.supabase.co",
-  supabaseKey: "sb_publishable_cfvDagnK9aQ1uUe_6mayLA_IsKOAecq",
-  dominioUsuarios: "tablero-erp.local"
+  supabaseUrl: "https://TU-PROYECTO.supabase.co",
+  supabaseKey: "TU_LLAVE_PUBLICABLE",
+  dominioUsuarios: "tablero-erp.local",
+  diasEstancado: 15,
+  diasPapelera: 30
 };

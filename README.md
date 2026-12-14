@@ -1,50 +1,53 @@
 # Tablero de proyectos — Equipo ERP
 
-Tablero para registrar y seguir los proyectos del equipo: estados, módulos, fases, mejoras, cronograma e indicadores. Es una página estática (HTML, CSS y JavaScript) publicada en GitHub Pages, con los datos y los usuarios en Supabase.
+Tablero para registrar y seguir los proyectos del equipo: estados, módulos, secciones, cierre tentativo, bloqueos, mejoras, adjuntos, cronograma e indicadores. Es una página estática (HTML, CSS y JavaScript) publicada en GitHub Pages, con datos, usuarios y archivos en Supabase. Sigue el estándar de imagen institucional de Zubex (logo oficial, azul #0D18A8, tipografía Lab Grotesque con respaldo Poppins / Segoe UI).
 
 ## Archivos
 
 | Archivo | Qué es |
 |---|---|
 | `index.html` | Estructura de la página |
-| `styles.css` | Estilos (estándar de imagen Zubex) |
-| `app.js` | Lógica del tablero, inicio de sesión y conexión con Supabase |
+| `styles.css` | Estilos (imagen institucional Zubex, modo día y noche, impresión) |
+| `app.js` | Lógica del tablero, página de cada proyecto, sesión y conexión con Supabase |
+| `listas.js` | Listas y menús con el diseño del tablero |
 | `canasta.js` | Subida de archivos con la canasta de básquetbol |
+| `exportar.js` | Exportación a Excel y a PDF con el formato de Zubex |
 | `tema.js` | Aplica el modo día o noche guardado antes de mostrar la página |
-| `config.js` | URL del proyecto de Supabase, llave publicable y dominio interno de usuarios |
+| `config.js` | URL de Supabase, llave publicable y parámetros (no lleva secretos) |
+| `assets/` | Logotipos oficiales de Zubex, sin modificar |
 
-## Usuarios
+## Cómo se usa
 
-- Cada persona entra con un **usuario corto** (ej. `jperez`) y su contraseña; no escribe correo.
-- Solo un administrador da de alta usuarios, desde el botón **Usuarios** del tablero.
-- Al crear un usuario se genera una **contraseña temporal**. La primera vez que la persona entra, el tablero le pide cambiarla y no la deja ver nada hasta hacerlo.
-- Si alguien olvida su contraseña, el administrador le genera una **nueva temporal** desde el mismo panel.
-- Cualquiera puede cambiar su contraseña con el botón **Contraseña**.
+- **Tablero, cronograma e indicadores**: resumen de todos los proyectos con filtros por responsable, tipo, departamento y situación. La tarjeta "Requieren atención" filtra los bloqueados, los que no tienen movimiento y los de cierre tentativo vencido.
+- **Página del proyecto**: cada proyecto se abre en su propia página (`#proyecto/...`). Los módulos aparecen contraídos, con botones **Editar** y **Agregar sección**. Todas las acciones (editar, agregar sección, nota, módulo, mejora, bloqueo, cierre tentativo, adjuntar) se hacen en ventanas emergentes.
+- **Cierre tentativo**: se puede ir cambiando; cada cambio pide un motivo y queda guardado en el proyecto.
+- **Menú del nombre** (arriba a la derecha): modo día/noche, cambiar contraseña, cerrar sesión y, para administradores, Usuarios y Papelera.
+- **Exportar**: Excel (.xlsx) o PDF (Imprimir → Guardar como PDF), desde el tablero o desde cada proyecto.
 
-## Adjuntos
+## Permisos
 
-Cada proyecto tiene una sección **Adjuntos** con el botón **Adjuntar**, que abre la canasta: se eligen o arrastran uno o varios archivos, cada uno aparece como un balón en un lugar al azar, y se lanza a la canasta para subirlo (o todos con **Lanzar por mí**). Los archivos se guardan en un espacio privado de Supabase Storage, de máximo 20 MB cada uno, y solo el equipo puede verlos o descargarlos. Al eliminar un proyecto se borran también sus archivos.
+- Cualquiera del equipo puede ver todo y crear proyectos.
+- Solo editan un proyecto sus responsables (del proyecto o de sus módulos), quien lo creó y los administradores.
+- Solo los administradores envían proyectos a la papelera, los restauran o los borran definitivamente. La papelera guarda los proyectos 30 días.
+- Si dos personas editan el mismo proyecto a la vez, los cambios se combinan; si tocaron los mismos datos, el tablero pregunta antes de guardar encima.
+- Cada cambio queda en el **historial**, que escribe la base de datos y nadie puede editar.
+
+Estas reglas viven en la base de datos (RLS y disparadores), no solo en la página.
 
 ## Seguridad
 
-- El repositorio **no contiene contraseñas ni llaves secretas**.
-- `config.js` solo lleva la **llave publicable** de Supabase, que está diseñada para usarse en el navegador.
-- Para ver o guardar datos hay que iniciar sesión, estar dado de alta en el equipo y haber cambiado la contraseña temporal. Estas reglas viven en la base de datos (RLS), no en esta página.
-- La creación de usuarios y el manejo de contraseñas pasan por una función de Supabase que usa la llave de servicio del lado del servidor; esa llave nunca llega al navegador.
-- El registro público de usuarios está desactivado.
-- Nunca subas la llave secreta (`sb_secret_…` / `service_role`) ni la contraseña de la base de datos.
-
-## Actualizar la página
-
-Sube los archivos modificados al repositorio; GitHub Pages publica los cambios en uno o dos minutos.
+- El repositorio **no contiene contraseñas ni llaves secretas**; `config.js` solo lleva la llave publicable.
+- Las tareas automáticas (resumen semanal, respaldo) usan un token que vive en Supabase y en un `.env` de la PC rmnc, **nunca en este repositorio** (ver `.gitignore`).
+- Nunca subas la llave secreta (`sb_secret_…` / `service_role`), la contraseña de la base de datos ni el `.env`.
 
 ## Versiones
 
-La versión aparece al pie del tablero y en la pantalla de inicio de sesión. Si dice "versiones distintas", el navegador mezcló archivos viejos y nuevos: sube todos los archivos juntos y recarga con Ctrl + F5.
+La versión aparece al pie del tablero y en la pantalla de inicio de sesión. Si dice "versiones distintas", sube todos los archivos juntos y recarga con Ctrl + F5.
 
 | Versión | Cambios |
 |---|---|
-| 1.3.0 | Varios responsables elegidos de los usuarios, persona y departamento con quien se ve el proyecto, filtro por departamento, botón de modo día/noche, listas con el diseño del tablero y varios balones en la canasta |
+| 2.0.0 | Imagen institucional con logo oficial; página aparte por proyecto; módulos contraídos con Editar y Agregar sección; secciones en lugar de fases; ventanas emergentes para todas las acciones; cierre tentativo con motivo de cada cambio; cronograma con flechas para abrir módulos y secciones; menú del usuario; notificaciones; permisos por rol; papelera; historial de cambios; control de ediciones simultáneas; bloqueados; proyectos sin movimiento; exportar a Excel y PDF; resumen semanal, respaldo y mantener activo desde la PC rmnc; se quitó el modo de ejemplo |
+| 1.3.0 | Varios responsables, persona y departamento con quien se ve el proyecto, filtro por departamento, modo día/noche, listas con el diseño del tablero y varios balones en la canasta |
 | 1.2.0 | Adjuntos por proyecto con la canasta de básquetbol (Supabase Storage) |
 | 1.1.1 | Número de versión visible y aviso si se mezclan archivos de versiones distintas |
 | 1.1.0 | Usuarios cortos, contraseñas temporales con cambio obligatorio y panel de usuarios |
