@@ -1,5 +1,5 @@
 /* =====================================================================
-   Tablero de proyectos — Equipo ERP (Zubex)                 versión 2.0.1
+   Tablero de proyectos — Equipo ERP (Zubex)                 versión 2.0.2
    Estructura de este archivo:
      1. Catálogos y utilidades
      2. Cálculos (avance, fechas, atención, permisos)
@@ -13,7 +13,7 @@
 'use strict';
 
 /* ===================== 1. Catálogos y utilidades ===================== */
-const APP_VERSION='2.0.1';
+const APP_VERSION='2.0.2';
 const CFG=Object.assign({diasEstancado:15,diasPapelera:30,dominioUsuarios:'tablero-erp.local'},window.TABLERO_CONFIG||{});
 const ESTADOS=[
   {k:'espera',l:'En espera',v:'--st-espera'},
@@ -715,6 +715,10 @@ function renderNow(){
   $('#trashView').hidden=!(loggedIn&&S.route.name==='trash');
   $('#btnNew').hidden=!loggedIn;
   $('#genStamp').textContent='Consultado: '+new Date().toLocaleDateString('es-MX',{day:'numeric',month:'long',year:'numeric'})+', '+new Date().toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'})+' · Zubex Industrial S.A. de C.V.';
+  if(S.fatal){
+    $('#boardView').hidden=false;$('#kpis').innerHTML='';$('.toolbar').hidden=true;
+    $('#view').innerHTML=`<div class="empty"><h3>Falta configuración</h3><p>${esc(S.fatal)}</p></div>`;return;
+  }
   if(!loggedIn)return;
   if(!S.loaded){$('#kpis').innerHTML='';$('#view').innerHTML='<div class="loading">Cargando proyectos…</div>';if(S.route.name==='project')$('#projectView').innerHTML='<div class="loading">Cargando proyecto…</div>';return;}
   if(S.route.name==='project'){destroyCharts();renderProject();return;}
@@ -1425,7 +1429,7 @@ function bindUsers(){
 }
 
 /* ===================== Sesión ===================== */
-function showConfigError(msg){$('#login').hidden=true;$('#boardView').hidden=false;$('#kpis').innerHTML='';$('#view').innerHTML=`<div class="empty"><h3>Falta configuración</h3><p>${esc(msg)}</p></div>`;}
+function showConfigError(msg){S.fatal=msg;$('#login').hidden=true;render();}
 function showLogin(){
   $('#login').hidden=false;$('#loginForm').hidden=false;$('#pwdForm').hidden=true;
   setTimeout(()=>{const e=$('#lUser');if(e&&!e.value)e.focus();},50);
