@@ -1,5 +1,5 @@
 /* =====================================================================
-   Tablero de proyectos — Equipo ERP (Zubex)                 versión 2.0.0
+   Tablero de proyectos — Equipo ERP (Zubex)                 versión 2.0.1
    Estructura de este archivo:
      1. Catálogos y utilidades
      2. Cálculos (avance, fechas, atención, permisos)
@@ -13,7 +13,7 @@
 'use strict';
 
 /* ===================== 1. Catálogos y utilidades ===================== */
-const APP_VERSION='2.0.0';
+const APP_VERSION='2.0.1';
 const CFG=Object.assign({diasEstancado:15,diasPapelera:30,dominioUsuarios:'tablero-erp.local'},window.TABLERO_CONFIG||{});
 const ESTADOS=[
   {k:'espera',l:'En espera',v:'--st-espera'},
@@ -1581,7 +1581,18 @@ async function init(){
   if(isSecretKey(key)){showConfigError('config.js tiene una llave SECRETA. Quítala de inmediato, genera una nueva en Supabase y usa solo la llave publicable.');return;}
   if(!window.supabase||!window.supabase.createClient){showConfigError('No se pudo cargar la librería de Supabase. Revisa tu conexión a internet y recarga.');return;}
   sb=window.supabase.createClient(url,key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}});
-  sb.auth.onAuthStateChange((event,session)=>{setTimeout(()=>handleSession(session),0);});
+  let authSeen=false;
+  sb.auth.onAuthStateChange((event,session)=>{authSeen=true;clearNotice('auth');setTimeout(()=>handleSession(session),0);});
+  // Si Supabase no contesta, se avisa en pantalla en vez de dejar la página vacía
+  setTimeout(()=>{
+    if(authSeen)return;
+    notice('auth','warn','Supabase no responde para iniciar sesión. Revisa tu conexión a internet; si estás en la red de la empresa, puede que esté bloqueando supabase.co.',[
+      {label:'Reintentar',fn:()=>location.reload()},
+      {label:'Borrar sesión guardada y reintentar',fn:()=>{try{Object.keys(localStorage).filter(k=>/^sb-.*-auth-token/.test(k)).forEach(k=>localStorage.removeItem(k));}catch(e){}location.reload();}}]);
+  },8000);
 }
+/* Cualquier error de la página se muestra en pantalla para poder reportarlo */
+window.addEventListener('error',e=>{if(e&&e.message)notice('jserr','warn','Error en la página: '+e.message+(e.filename?` (${e.filename.split('/').pop()}:${e.lineno})`:''));});
+window.addEventListener('unhandledrejection',e=>{const m=e&&e.reason&&(e.reason.message||String(e.reason));if(m)notice('jserr','warn','Error en la página: '+m);});
 init();
 })();
