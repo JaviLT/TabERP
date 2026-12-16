@@ -46,6 +46,7 @@ La versión aparece al pie del tablero y en la pantalla de inicio de sesión. Si
 
 | Versión | Cambios |
 |---|---|
+| 2.2.0 | KPI "Mejoras terminadas este mes" (reemplaza Duración promedio); cierre tentativo con motivo en las mejoras; fecha tentativa de cada módulo en las tarjetas; historial de cambios en un botón |
 | 2.1.0 | Los módulos tienen cierre tentativo (con motivo en cada cambio) y fecha de cierre; un módulo con cierre tentativo vencido cuenta en "Requieren atención" |
 | 2.0.2 | El aviso de "Falta configuración" (config.js sin datos) vuelve a mostrarse en pantalla |
 | 2.0.1 | Si Supabase no responde o hay un error, la página lo dice en pantalla en lugar de quedarse vacía |

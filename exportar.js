@@ -63,6 +63,7 @@ async function excel(ctx){
   const fechas=['Inicio','Cierre tentativo','Cierre','Última actividad','Terminó'];
   hoja(wb,'Proyectos',ctx.titulo,sub,ctx.proyectos,logoId,fechas);
   hoja(wb,'Módulos','Módulos por proyecto',sub,ctx.modulos,logoId,fechas);
+  if(ctx.mejoras&&ctx.mejoras.length)hoja(wb,'Mejoras','Mejoras por proyecto',sub,ctx.mejoras,logoId,fechas);
   hoja(wb,'Secciones','Secciones por proyecto y módulo',sub,ctx.secciones,logoId,fechas);
   const ws=wb.addWorksheet('Nota metodológica');
   ws.columns=[{width:110}];

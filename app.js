@@ -13,7 +13,7 @@
 'use strict';
 
 /* ===================== 1. Catálogos y utilidades ===================== */
-const APP_VERSION='2.1.0';
+const APP_VERSION='2.2.0';
 const CFG=Object.assign({diasEstancado:15,diasPapelera:30,dominioUsuarios:'tablero-erp.local'},window.TABLERO_CONFIG||{});
 const ESTADOS=[
   {k:'espera',l:'En espera',v:'--st-espera'},
@@ -84,6 +84,7 @@ const ICON={
   users:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-5-6.7"/></svg>',
   trash:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
   out:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>',
+  hist:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>',
   lock:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
 };
 
@@ -156,15 +157,19 @@ function userNameOf(id){return teamName(id)||(id&&id===S.userId?S.userName:'')||
 function sinMovDias(r){const t=new Date(r.actualizado_en||r.p.actualizado||Date.now());return Math.floor((Date.now()-t)/DAY);}
 function isBlocked(p){return !closedP(p)&&!!(p.bloqueo&&p.bloqueo.activo);}
 function isStale(r){const e=estadoOf(r.p);return (e==='progreso'||(e==='mejoras'&&openMej(r.p).length>0))&&sinMovDias(r)>=CFG.diasEstancado;}
+function cut(x,n){x=String(x||'');return x.length>n?x.slice(0,n-1)+'…':x;}
 function tentVencidaProy(p){const t=parseD(p.fechaTentativa);return !closedP(p)&&!!t&&t<today();}
 function modTentVencida(p,m){const t=parseD(m.fechaTentativa);return !closedP(p)&&!modDone(m)&&!!t&&t<today();}
 function modsVencidos(p){return mods(p).filter(m=>modTentVencida(p,m));}
 /* Cierre tentativo vencido: el del proyecto o el de alguno de sus módulos abiertos */
-function tentVencida(p){return tentVencidaProy(p)||modsVencidos(p).length>0;}
+function mejTentVencida(j){const t=parseD(j.fechaTentativa);return !j.cierre&&!!t&&t<today();}
+function mejsVencidas(p){return openMej(p).filter(mejTentVencida);}
+function tentVencida(p){return tentVencidaProy(p)||modsVencidos(p).length>0||mejsVencidas(p).length>0;}
 function tentVencidaTxt(p){
   const t=[];
   if(tentVencidaProy(p))t.push(`proyecto (${fmtD(p.fechaTentativa)})`);
   modsVencidos(p).forEach(m=>t.push(`${m.nombre} (${fmtD(m.fechaTentativa)})`));
+  mejsVencidas(p).forEach(j=>t.push(`mejora "${cut(j.descripcion,40)}" (${fmtD(j.fechaTentativa)})`));
   return t.join(', ');
 }
 function needsAttention(r){return isBlocked(r.p)||isStale(r)||tentVencida(r.p);}
@@ -380,7 +385,8 @@ function modal(o){
   $('#mdSub').textContent=o.sub||'';$('#mdSub').hidden=!o.sub;
   $('#mdBody').innerHTML=o.body;
   $('#mdErr').hidden=true;
-  $('#mdOk').textContent=o.ok||'Guardar';$('#mdOk').disabled=false;
+  $('#mdOk').textContent=o.ok||'Guardar';$('#mdOk').disabled=false;$('#mdOk').hidden=!!o.viewOnly;
+  $('#mdCancel').textContent=o.viewOnly?'Cerrar':'Cancelar';
   const dz=$('#mdDanger');dz.hidden=!o.danger;if(o.danger)dz.textContent=o.danger.label;
   dlg.classList.toggle('wide',!!o.wide);
   $$('select',form).forEach(Listas.enhanceSelect);
@@ -395,6 +401,7 @@ function bindModal(){
   const dlg=$('#modal'),form=$('#mdForm');
   form.addEventListener('submit',async e=>{
     e.preventDefault();if(!MD)return;
+    if(MD.viewOnly){closeModal();return;}
     const cur=MD;$('#mdErr').hidden=true;
     const btn=$('#mdOk');btn.disabled=true;
     let r;try{r=await cur.onSubmit(form);}catch(x){r=false;modalErr(x.message||String(x));}
@@ -480,13 +487,16 @@ function renderKPIs(list){
   const now=monthKey(today());
   const closedIn=m=>closed.filter(p=>monthKey(parseD(p.fechaCierre))===m).length;
   const tAct=closedIn(now),tAnt=closedIn(now-1),delta=tAct-tAnt;
-  const durs=closed.filter(p=>parseD(p.fechaInicio)).map(p=>ndays(parseD(p.fechaInicio),parseD(p.fechaCierre)));
-  const avgDur=durs.length?Math.round(durs.reduce((a,b)=>a+b,0)/durs.length):null;
+  const mejCerradas=ps.flatMap(p=>arr(p.mejoras).filter(j=>parseD(j.cierre)));
+  const mejIn=m=>mejCerradas.filter(j=>monthKey(parseD(j.cierre))===m);
+  const jAct=mejIn(now),jAnt=mejIn(now-1).length,jDelta=jAct.length-jAnt;
+  const jConT=jAct.filter(j=>parseD(j.fechaTentativa)),jATiempo=jConT.filter(j=>parseD(j.cierre)<=parseD(j.fechaTentativa)).length;
   const openM=mej.reduce((a,p)=>a+openMej(p).length,0);
   const modsAct=[...prog,...esp].reduce((a,p)=>a+mods(p).filter(m=>!modDone(m)).length,0);
   const altas=a=>a.filter(p=>p.prioridad==='alta').length;
   const att=list.filter(needsAttention),nb=list.filter(r=>isBlocked(r.p)).length,ns=list.filter(isStale).length,nv=list.filter(r=>tentVencida(r.p)).length;
-  const deltaTxt=delta===0?'<b>sin cambio</b>':`<b class="${delta>0?'up':'down'}">${delta>0?'+':'−'}${Math.abs(delta)}</b>`;
+  const dTxt=d=>d===0?'<b>sin cambio</b>':`<b class="${d>0?'up':'down'}">${d>0?'+':'−'}${Math.abs(d)}</b>`;
+  const deltaTxt=dTxt(delta);
   const k=(title,val,ctx,color,o)=>`<article class="kpi${o&&o.alert?' k-alert':''}${o&&o.btn?' kpi-btn':''}" style="--k:var(${color})"${o&&o.btn?` data-sit="${o.btn}" role="button" tabindex="0" aria-pressed="${S.f.sit===o.btn}" title="Ver solo los que requieren atención"`:''}><h2>${title}</h2><div class="val">${val}</div><div class="ctx">${ctx}</div></article>`;
   $('#kpis').innerHTML=
     k('Proyectos activos',prog.length+esp.length,modsAct?`<b>${modsAct}</b> ${modsAct===1?'módulo abierto':'módulos abiertos'}, de ${list.length} proyectos`:`de ${list.length} en total`,'--brand-ui')+
@@ -495,7 +505,7 @@ function renderKPIs(list){
     k('Terminados este mes',tAct,`Mes anterior ${tAnt} → ${tAct}, ${deltaTxt}`,'--st-terminado')+
     k('En mejora',mej.length,openM?`<b>${openM}</b> ${openM===1?'mejora abierta':'mejoras abiertas'}`:'Ninguna abierta','--st-mejoras')+
     k('Requieren atención',att.length,att.length?[nb&&`${nb} ${nb===1?'bloqueado':'bloqueados'}`,ns&&`${ns} sin movimiento`,nv&&`${nv} con cierre vencido`].filter(Boolean).join(', '):'Todo en orden','--bad',{alert:att.length>0,btn:'atencion'})+
-    k('Duración promedio',avgDur===null?'—':`${avgDur}<small>${avgDur===1?'día':'días'}</small>`,durs.length?`Inicio a cierre, ${durs.length} ${durs.length===1?'proyecto':'proyectos'}`:'Aún no hay proyectos cerrados','--brand-ui');
+    k('Mejoras terminadas este mes',jAct.length,`Mes anterior ${jAnt} → ${jAct.length}, ${dTxt(jDelta)}${jConT.length?`<br>${jATiempo} de ${jConT.length} a tiempo`:''}`,'--st-mejoras');
 }
 
 /* ---------- Tablero ---------- */
@@ -511,14 +521,23 @@ function badgesHTML(r){
   if(isStale(r))b.push(`<span class="badge bad-o">Sin movimiento ${nd(sinMovDias(r))}</span>`);
   if(tentVencidaProy(p))b.push(`<span class="badge bad-o">Cierre tentativo vencido (${esc(fmtD(p.fechaTentativa))})</span>`);
   const mv=modsVencidos(p);
-  if(mv.length)b.push(`<span class="badge bad-o" title="${esc(mv.map(m=>m.nombre+': '+fmtD(m.fechaTentativa)).join(', '))}">${mv.length===1?`Módulo ${esc(mv[0].nombre)}: cierre tentativo vencido`:`${mv.length} módulos con cierre tentativo vencido`}</span>`);
+  if(mv.length)b.push(`<span class="badge bad-o" title="${esc(mv.map(m=>m.nombre+': '+fmtD(m.fechaTentativa)).join(', '))}">${mv.length===1?'1 módulo':`${mv.length} módulos`} con cierre vencido</span>`);
+  const jv=mejsVencidas(p);
+  if(jv.length)b.push(`<span class="badge bad-o" title="${esc(jv.map(j=>j.descripcion+': '+fmtD(j.fechaTentativa)).join(', '))}">${jv.length===1?'Mejora con cierre vencido':`${jv.length} mejoras con cierre vencido`}</span>`);
   return b.length?`<div class="badges">${b.join('')}</div>`:'';
+}
+function modFechaCard(p,m){
+  if(modDone(m))return `<span class="mf done" title="Fecha de cierre del módulo">${m.fechaCierre?'Cerró '+esc(fmtD(m.fechaCierre)):'Terminado'}</span>`;
+  if(!m.fechaTentativa)return '<span class="mf none" title="Sin cierre tentativo">Sin fecha</span>';
+  const late=modTentVencida(p,m);
+  return `<span class="mf${late?' late':''}" title="Cierre tentativo${late?' vencido':''}: ${esc(fmtDL(m.fechaTentativa))}">${esc(fmtD(m.fechaTentativa))}</span>`;
 }
 function cardHTML(r){
   const p=r.p,e=EST[estadoOf(p)],pr=progress(p),ss=allSecs(p),ms=mods(p),om=openMej(p);
-  const left=estadoOf(p)==='mejoras'&&om.length?`Mejora desde ${fmtD(minIso(om.map(m=>m.inicio)))}`:
+  const jt=om.filter(j=>parseD(j.fechaTentativa)).sort((a,b)=>parseD(a.fechaTentativa)-parseD(b.fechaTentativa))[0];
+  const left=estadoOf(p)==='mejoras'&&om.length?(jt?`Mejora: cierre tentativo ${fmtD(jt.fechaTentativa)}`:`Mejora desde ${fmtD(minIso(om.map(m=>m.inicio)))}`):
     (!closedP(p)&&p.fechaTentativa&&!tentVencidaProy(p)?`Cierre tentativo ${fmtD(p.fechaTentativa)}`:ageText(p,closedP(p)));
-  const modList=ms.length?`<ul class="mods">${ms.slice(0,4).map(m=>`<li style="--c:var(${EST[estadoOf(m)].v})" title="${esc(m.nombre)}: ${EST[estadoOf(m)].l}"><span class="dot"></span><span class="mn">${esc(m.nombre)}</span><span>${modProgress(m)}%</span></li>`).join('')}${ms.length>4?`<li class="more">${ms.length-4} más</li>`:''}</ul>`:'';
+  const modList=ms.length?`<ul class="mods">${ms.slice(0,4).map(m=>`<li style="--c:var(${EST[estadoOf(m)].v})" title="${esc(m.nombre)}: ${EST[estadoOf(m)].l}"><span class="dot"></span><span class="mn">${esc(m.nombre)}</span>${modFechaCard(p,m)}<span>${modProgress(m)}%</span></li>`).join('')}${ms.length>4?`<li class="more">${ms.length-4} más</li>`:''}</ul>`:'';
   const right=estadoOf(p)==='mejoras'?`${om.length} ${om.length===1?'mejora abierta':'mejoras abiertas'}`:(ms.length?`${ms.length} ${ms.length===1?'módulo':'módulos'}`:(ss.length?`${ss.filter(x=>x.estado==='hecha').length}/${ss.length} secciones`:'Sin secciones'));
   const drag=canEdit(r)?' draggable="true"':'';
   return `<a class="card${needsAttention(r)?' att':''}" href="#proyecto/${encodeURIComponent(p.id)}" data-id="${esc(p.id)}"${drag} style="--c:var(${e.v})" aria-label="${esc(p.nombre)}, ${e.l}, avance ${pr}%">
@@ -553,6 +572,8 @@ function projectSegments(p,t){
       if(ms>cur)segs.push(spanSeg(cur,ms,'--st-mejoras',{gap:true,title:`${p.nombre}: cerrado, antes de la mejora`}));
       segs.push(spanSeg(ms,me,'--st-mejoras',{mark:true,open:!m.cierre,label:nd(ndays(ms,me)),title:`Mejora: ${m.descripcion} (desde ${fmtD(m.inicio)}${m.cierre?', cerrada el '+fmtD(m.cierre):', abierta'})`}));
       marks.push({d:ms,cls:'tl-mark',title:`Inicio de mejora (${fmtD(m.inicio)}): ${m.descripcion}`});
+      const mt=parseD(m.fechaTentativa);
+      if(mt&&!m.cierre)marks.push({d:mt,cls:'tl-tent'+(mt<t?' late':''),title:`Cierre tentativo de la mejora: ${fmtD(m.fechaTentativa)}`});
       if(me>cur)cur=me;
     });
   }else{
@@ -758,7 +779,6 @@ function applyHash(){
   if(S.route.name==='project'&&(prev.name!=='project'||prev.id!==S.route.id)){
     S.modOpen.clear();S.hist={id:null,rows:[],limit:30,loading:false,error:''};
     window.scrollTo(0,0);
-    if(S.userId&&S.loaded)loadHistory(S.route.id);
   }
   if(S.route.name!==prev.name)window.scrollTo(0,0);
   Listas.close();
@@ -830,13 +850,14 @@ function renderProject(){
   if(tentVencidaProy(p))alerts.push(`<div class="alert warn"><div><b>El cierre tentativo ya pasó</b> (${esc(fmtDL(p.fechaTentativa))}).${ed?' Cámbialo y anota el motivo, o cierra el proyecto.':''}</div>${ed?'<button type="button" class="btn btn-sm" data-act="tent">Cambiar cierre tentativo</button>':''}</div>`);
   const mv=modsVencidos(p);
   if(mv.length)alerts.push(`<div class="alert warn"><div><b>${mv.length===1?'Un módulo tiene':`${mv.length} módulos tienen`} el cierre tentativo vencido:</b> ${mv.map(m=>`${esc(m.nombre)} (${esc(fmtD(m.fechaTentativa))})`).join(', ')}.${ed?' Ábrelo para cambiar la fecha y anotar el motivo.':''}</div></div>`);
+  const jv=mejsVencidas(p);
+  if(jv.length)alerts.push(`<div class="alert warn"><div><b>${jv.length===1?'Una mejora tiene':`${jv.length} mejoras tienen`} el cierre tentativo vencido:</b> ${jv.map(j=>`"${esc(cut(j.descripcion,60))}" (${esc(fmtD(j.fechaTentativa))})`).join(', ')}.${ed?' Cambia la fecha y anota el motivo, o cierra la mejora.':''}</div></div>`);
   if(!ed&&!r.eliminado_en)alerts.push(`<div class="alert info"><div>Solo los responsables del proyecto y los administradores pueden editarlo. Tú puedes consultarlo y descargar sus archivos.</div></div>`);
 
   const notas=arr(p.notas).slice().sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||''));
   const adj=arr(p.adjuntos).slice().sort((a,b)=>(b.subidoEn||'').localeCompare(a.subidoEn||''));
   const cambios=arr(p.cambiosTentativa).slice().reverse();
-  const mej=arr(p.mejoras).slice().sort((a,b)=>(b.inicio||'').localeCompare(a.inicio||''));
-  const H=S.hist.id===p.id?S.hist:{rows:[],loading:true};
+  const mej=arr(p.mejoras).slice().sort((a,b)=>(!!a.cierre-!!b.cierre)||(b.inicio||'').localeCompare(a.inicio||''));
 
   box.innerHTML=`<article class="pg">
     ${back}
@@ -850,6 +871,7 @@ function renderProject(){
         ${ed?`<label class="sr" for="pgEstado">Estado</label><select id="pgEstado" class="status-select" style="--c:var(${e.v})">${estOpts.map(x=>`<option value="${x.k}"${x.k===e.k?' selected':''}>${x.l}</option>`).join('')}</select>
         <button type="button" class="btn btn-primary" data-act="edit">${ICON.edit}Editar</button>
         ${!closed?(isBlocked(p)?'<button type="button" class="btn" data-act="unblock">Quitar bloqueo</button>':`<button type="button" class="btn" data-act="block">${ICON.lock}Marcar bloqueado</button>`):''}`:''}
+        <button type="button" class="btn" data-act="hist" aria-haspopup="dialog">${ICON.hist}Historial de cambios</button>
         <button type="button" class="btn" data-act="more" aria-haspopup="menu" aria-expanded="false">Más</button>
       </div>
     </header>
@@ -864,9 +886,7 @@ function renderProject(){
 
         ${mej.length||closed?`<section class="block">
           <div class="block-h"><h2>Mejoras</h2><span>Ajustes detectados después de terminar</span><span class="sp"></span>${ed&&closed?`<button type="button" class="btn btn-sm" data-act="mejora">${ICON.plus}Registrar mejora</button>`:''}</div>
-          ${mej.length?`<ul class="mej-list">${mej.map(m=>{const ms=parseD(m.inicio),mc=parseD(m.cierre);return `<li class="mej${m.cierre?' closed':''}"><p>${esc(m.descripcion)}</p>
-            <small>Desde ${esc(fmtD(m.inicio))}${m.cierre?`, cerrada el ${esc(fmtD(m.cierre))} (${nd(ms&&mc?ndays(ms,mc):0)})`:`, abierta${ms?', lleva '+nd(ndays(ms,today())):''}`}${m.autorNombre?'. Registró '+esc(m.autorNombre):''}</small>
-            ${ed?`<span class="acts">${m.cierre?'':`<button type="button" class="btn btn-sm" data-mej-close="${esc(m.id)}">Cerrar mejora</button>`}</span>`:''}</li>`;}).join('')}</ul>`:'<p class="muted-p">Sin mejoras registradas.</p>'}
+          ${mej.length?`<ul class="mej-list">${mej.map(m=>mejoraHTML(m,ed)).join('')}</ul>`:'<p class="muted-p">Sin mejoras registradas.</p>'}
         </section>`:''}
 
         <section class="block">
@@ -893,7 +913,7 @@ function renderProject(){
 
         <section class="card-s">
           <div class="block-h"><h2>Cierre tentativo</h2><span class="sp"></span>${ed&&!closed?`<button type="button" class="btn btn-sm" data-act="tent">${p.fechaTentativa?'Cambiar':'Definir'}</button>`:''}</div>
-          <p class="tent-big${tentVencida(p)?' late':''}">${p.fechaTentativa?esc(fmtDL(p.fechaTentativa)):'Sin definir'}</p>
+          <p class="tent-big${tentVencidaProy(p)?' late':''}">${p.fechaTentativa?esc(fmtDL(p.fechaTentativa)):'Sin definir'}</p>
           <p class="tent-sub">${closed?(c&&ft?(c<=ft?'Se cerró a tiempo':`Se cerró ${nd(ndays(ft,c))} después`):'Proyecto cerrado'):(ft?(tDias<0?`Vencido hace ${nd(-tDias)}`:tDias===0?'Es hoy':`Faltan ${nd(tDias)}`):'Cada cambio pide un motivo y queda aquí')}</p>
           ${cambios.length?`<ol class="tent-log">${cambios.map(x=>`<li><b>${x.de?esc(fmtD(x.de))+' → ':''}${esc(fmtD(x.a))}</b>${x.motivo?`<span>${esc(x.motivo)}</span>`:'<span>Fecha inicial</span>'}<small>${esc(x.autorNombre||'')}${x.fecha?', '+esc(fmtDT(x.fecha)):''}</small></li>`).join('')}</ol>`:''}
         </section>
@@ -906,20 +926,59 @@ function renderProject(){
             ${ed?`<button type="button" class="x" data-adj-del="${esc(a.id)}" aria-label="Eliminar ${esc(a.nombre)}">×</button>`:''}</li>`).join('')}</ul>`:'<p class="muted-p">Sin archivos adjuntos.</p>'}
         </section>
 
-        <section class="card-s">
-          <div class="block-h"><h2>Historial de cambios</h2></div>
-          ${H.error?`<p class="muted-p">${esc(H.error)}</p>`:(H.rows.length?`<ol class="hist">${H.rows.map(h=>`<li><span class="h-when">${esc(fmtDT(h.fecha))}</span><span><b>${esc(h.usuario_nombre||'Sistema')}</b> ${esc(lcFirst(h.accion))}</span></li>`).join('')}</ol>${H.rows.length>=H.limit?'<button type="button" class="btn btn-sm btn-ghost" data-act="histmore">Ver más</button>':''}`:`<p class="muted-p">${H.loading?'Cargando…':'Sin cambios registrados todavía.'}</p>`)}
-        </section>
         <p class="d-meta">${p.creado?'Creado el '+esc(fmtDT(p.creado)):''}</p>
       </aside>
     </div>
   </article>`;
   const sel=$('#pgEstado');if(sel)Listas.enhanceSelect(sel);
 }
+function tentStatus(ft,cierre){
+  const f=parseD(ft),c=parseD(cierre);
+  if(c)return f?(c<=f?`Se cerró el ${fmtD(cierre)}, a tiempo`:`Se cerró el ${fmtD(cierre)}, ${nd(ndays(f,c))} después`):`Se cerró el ${fmtD(cierre)}`;
+  if(!f)return 'Sin cierre tentativo';
+  const d=Math.round((f-today())/DAY);
+  return d<0?`Vencido hace ${nd(-d)}`:d===0?'Vence hoy':`Faltan ${nd(d)}`;
+}
+function tentLogHTML(o,cls){
+  const l=arr(o.cambiosTentativa).slice().reverse();
+  return l.length?`<ol class="tent-log ${cls||''}">${l.map(x=>`<li><b>${x.de?esc(fmtD(x.de))+' → ':''}${esc(fmtD(x.a))}</b>${x.motivo?`<span>${esc(x.motivo)}</span>`:'<span>Fecha inicial</span>'}<small>${esc(x.autorNombre||'')}${x.fecha?', '+esc(fmtDT(x.fecha)):''}</small></li>`).join('')}</ol>`:'';
+}
+function mejoraHTML(m,ed){
+  const ms=parseD(m.inicio),mc=parseD(m.cierre),late=mejTentVencida(m);
+  return `<li class="mej${m.cierre?' closed':''}">
+    <div class="mej-top"><p>${esc(m.descripcion)}</p>${ed&&!m.cierre?`<button type="button" class="btn btn-sm" data-mej-close="${esc(m.id)}">Cerrar mejora</button>`:''}</div>
+    <small>Desde ${esc(fmtD(m.inicio))}${m.cierre?`, cerrada el ${esc(fmtD(m.cierre))} (${nd(ms&&mc?ndays(ms,mc):0)})`:`, abierta${ms?', lleva '+nd(ndays(ms,today())):''}`}${m.autorNombre?'. Registró '+esc(m.autorNombre):''}</small>
+    <div class="m-dates mej-dates${late?' late':''}">
+      <div><span>Cierre tentativo</span><b>${m.fechaTentativa?esc(fmtD(m.fechaTentativa)):'Sin definir'}</b></div>
+      <p class="m-st">${esc(tentStatus(m.fechaTentativa,m.cierre))}</p>
+      ${ed&&!m.cierre?`<button type="button" class="btn btn-sm" data-mej-tent="${esc(m.id)}">${m.fechaTentativa?'Cambiar':'Definir'} cierre tentativo</button>`:''}
+    </div>
+    ${tentLogHTML(m,'m-log')}
+  </li>`;
+}
+function histListHTML(){
+  const H=S.hist;
+  if(H.error)return `<p class="muted-p">${esc(H.error)}</p>`;
+  if(!H.rows.length)return `<p class="muted-p">${H.loading?'Cargando…':'Sin cambios registrados todavía.'}</p>`;
+  return `<ol class="hist">${H.rows.map(h=>`<li><span class="h-when">${esc(fmtDT(h.fecha))}</span><span><b>${esc(h.usuario_nombre||'Sistema')}</b> ${esc(lcFirst(h.accion))}</span></li>`).join('')}</ol>${H.rows.length>=H.limit?'<button type="button" class="btn btn-sm btn-ghost" data-hist-more>Ver más</button>':''}`;
+}
+function refreshHistModal(){const b=document.getElementById('histBox');if(b&&MD&&MD.hist)b.innerHTML=histListHTML();}
+function openHistorial(id){
+  const r=rowOf(id);if(!r)return;
+  if(S.hist.id!==id)S.hist={id,rows:[],limit:30,loading:true,error:''};
+  modal({
+    title:'Historial de cambios',sub:r.p.nombre||'',viewOnly:true,wide:true,hist:true,
+    body:`<div id="histBox" class="hist-box">${histListHTML()}</div>`,
+    onOpen(){
+      $('#histBox').addEventListener('click',e=>{if(e.target.closest('[data-hist-more]')){S.hist.limit+=50;S.hist.loading=true;loadHistory(id);}});
+    }
+  });
+  loadHistory(id);
+}
 function lcFirst(s){s=String(s||'');return s.charAt(0).toLowerCase()+s.slice(1);}
 let histTimer=null;
 async function loadHistory(id,quiet){
-  if(!sb||!id)return;
+  if(!sb||!id||!(MD&&MD.hist))return;
   if(quiet){clearTimeout(histTimer);histTimer=setTimeout(()=>loadHistory(id,false),700);return;}
   if(S.hist.id!==id)S.hist={id,rows:[],limit:30,loading:true,error:''};
   const {data,error}=await sb.from('historial').select('id,fecha,usuario_nombre,accion').eq('proyecto_id',id).order('id',{ascending:false}).limit(S.hist.limit);
@@ -927,7 +986,7 @@ async function loadHistory(id,quiet){
   S.hist.loading=false;
   if(error)S.hist.error=/relation|does not exist|schema cache|not find/i.test(error.message||'')?'El historial se activa al correr actualizacion_v2_supabase.sql en Supabase.':'No se pudo cargar el historial: '+errText(error);
   else{S.hist.rows=data||[];S.hist.error='';}
-  render();
+  refreshHistModal();
 }
 
 /* ---------- Ventanas emergentes del proyecto ---------- */
@@ -1017,12 +1076,14 @@ function pushTent(o,nueva,mot){
   o.cambiosTentativa=arr(o.cambiosTentativa).concat(Object.assign({de:o.fechaTentativa||'',a:nueva,motivo:mot},stamp())).slice(-100);
   o.fechaTentativa=nueva;
 }
-function openTentativa(id,mid){
+function openTentativa(id,mid,jid){
   const r=rowOf(id);if(!r)return;const m=mid?getMod(r.p,mid):null;if(mid&&!m)return;
-  const o=m||r.p,prev=o.fechaTentativa||'',quien=m?`el módulo "${m.nombre}"`:'el proyecto';
+  const j=jid?arr(r.p.mejoras).find(x=>x.id===jid):null;if(jid&&!j)return;
+  const o=m||j||r.p,prev=o.fechaTentativa||'',quien=m?`el módulo "${m.nombre}"`:(j?'la mejora':'el proyecto');
+  const pre=m?m.nombre+'. ':(j?`Mejora: ${cut(j.descripcion,80)}. `:'');
   modal({
-    title:(prev?'Cambiar cierre tentativo':'Definir cierre tentativo')+(m?' del módulo':''),
-    sub:prev?`${m?m.nombre+'. ':''}Actual: ${fmtDL(prev)}. El motivo queda guardado en ${quien}.`:`Fecha en que se espera cerrar ${quien}. Se puede ir ajustando.`,
+    title:(prev?'Cambiar cierre tentativo':'Definir cierre tentativo')+(m?' del módulo':(j?' de la mejora':'')),
+    sub:prev?`${pre}Actual: ${fmtDL(prev)}. El motivo queda guardado en ${quien}.`:`${pre}Fecha en que se espera cerrar ${quien}. Se puede ir ajustando.`,
     ok:'Guardar fecha',
     body:`<div class="grid2">${F.date('fecha','Nueva fecha',prev||'')}<span></span>${F.area('motivo',prev?'Motivo del cambio':'Comentario (opcional)','',{max:500,ph:prev?'Ej. Se esperan datos de Calidad':'',auto:false})}</div>`,
     async onSubmit(f){
@@ -1031,9 +1092,10 @@ function openTentativa(id,mid){
       if(nueva===prev)return modalErr('Es la misma fecha que ya tiene.',f.fecha),false;
       if(prev&&!mot)return modalErr('Escribe el motivo del cambio.',f.motivo),false;
       return await mutate(id,q=>{
-        const t=mid?getMod(q,mid):q;if(!t)return false;
+        const t=mid?getMod(q,mid):(jid?arr(q.mejoras).find(x=>x.id===jid):q);if(!t)return false;
+        if(jid&&t.cierre)return false;
         pushTent(t,nueva,mot);
-      },{toast:(prev?'Cierre tentativo actualizado':'Cierre tentativo definido')+(m?' en el módulo':'')});
+      },{toast:(prev?'Cierre tentativo actualizado':'Cierre tentativo definido')+(m?' en el módulo':(j?' en la mejora':''))});
     }
   });
 }
@@ -1176,14 +1238,17 @@ function openMejora(id){
   if(!closedP(p)||!parseD(p.fechaCierre)){toast('Solo un proyecto terminado puede pasar a mejora. Primero márcalo como terminado.','info');return;}
   modal({
     title:'Registrar mejora',sub:`"${p.nombre}" se cerró el ${fmtD(p.fechaCierre)}. En el cronograma su línea cambia de color a partir de esa fecha.`,ok:'Registrar mejora',
-    body:`<div class="grid2">${F.area('descripcion','¿Qué mejora se detectó?','',{max:1000,ph:'Ej. Agregar el desglose por línea que pidió gerencia',auto:true})}${F.date('inicio','Inicio de la mejora',todayIso(),{max:todayIso()})}</div>`,
-    onOpen(f){f.inicio.min=p.fechaCierre;},
+    body:`<div class="grid2">${F.area('descripcion','¿Qué mejora se detectó?','',{max:1000,ph:'Ej. Agregar el desglose por línea que pidió gerencia',auto:true})}${F.date('inicio','Inicio de la mejora',todayIso(),{max:todayIso()})}${F.date('tent','Cierre tentativo (opcional)','',{hint:'Se puede ir ajustando; cada cambio pide un motivo.'})}</div>`,
+    onOpen(f){f.inicio.min=p.fechaCierre;const sm=()=>{f.tent.min=f.inicio.value||todayIso();};f.inicio.addEventListener('change',sm);sm();},
     async onSubmit(f){
       const desc=f.descripcion.value.trim(),ini=f.inicio.value||todayIso();
       if(!desc)return modalErr('Describe la mejora que se detectó.',f.descripcion),false;
       if(parseD(ini)<parseD(p.fechaCierre))return modalErr(`La mejora no puede iniciar antes del cierre del proyecto (${fmtD(p.fechaCierre)}).`,f.inicio),false;
       if(parseD(ini)>today())return modalErr('La fecha de inicio no puede ser futura.',f.inicio),false;
+      const tent=f.tent.value;
+      if(tent&&parseD(tent)<parseD(ini))return modalErr('El cierre tentativo no puede ser antes del inicio de la mejora.',f.tent),false;
       const mj=Object.assign({id:uid('j'),descripcion:desc,inicio:ini,cierre:''},stamp());
+      if(tent)pushTent(mj,tent,'');
       return await mutate(id,q=>{q.mejoras=arr(q.mejoras).concat(mj);if(estadoOf(q)!=='mejoras')setEstado(q,'mejoras');},{toast:'Mejora registrada'});
     }
   });
@@ -1266,7 +1331,7 @@ function bindProject(){
       else if(a==='attach')openAdjuntar(id);
       else if(a==='mejora')openMejora(id);
       else if(a==='addmod')openModuleForm(id);
-      else if(a==='histmore'){S.hist.limit+=50;loadHistory(id);}
+      else if(a==='hist')openHistorial(id);
       else if(a==='restore'){if(await setTrash(id,false))render();}
       else if(a==='finish')mutate(id,p=>{const last=lastDoneDate(p);setEstado(p,'terminado');if(last)p.fechaCierre=last;if(!p.fechaInicio||parseD(p.fechaInicio)>parseD(p.fechaCierre))p.fechaInicio=p.fechaCierre;},{toast:'Proyecto terminado'});
       else if(a==='more'){
@@ -1281,6 +1346,7 @@ function bindProject(){
     }
     const me=t.closest('[data-mod-edit]');if(me){e.preventDefault();openModuleForm(id,me.dataset.modEdit);return;}
     const mt=t.closest('[data-mod-tent]');if(mt){openTentativa(id,mt.dataset.modTent);return;}
+    const jt=t.closest('[data-mej-tent]');if(jt){openTentativa(id,'',jt.dataset.mejTent);return;}
     const sa=t.closest('[data-sec-add]');if(sa){e.preventDefault();openSectionForm(id,sa.dataset.secAdd);return;}
     const se=t.closest('[data-sec-edit]');if(se){openSectionForm(id,se.dataset.scope,se.dataset.secEdit);return;}
     const sc=t.closest('[data-sec-cycle]');if(sc){
@@ -1347,15 +1413,16 @@ function exportContext(list){
     'Inicio':p.fechaInicio||'','Cierre tentativo':p.fechaTentativa||'','Cierre':closedP(p)?(p.fechaCierre||''):'',
     'Módulos':mods(p).length,'Situación':situ(r),'Bloqueo':isBlocked(p)?[p.bloqueo.motivo,p.bloqueo.espera&&('esperando a '+p.bloqueo.espera)].filter(Boolean).join(', '):'',
     'Última actividad':r.actualizado_en?iso(new Date(r.actualizado_en)):''};});
-  const modulos=[],secciones=[];
+  const modulos=[],secciones=[],mejoras=[];
   list.forEach(r=>{const p=r.p;
     mods(p).forEach(m=>modulos.push({'Proyecto':p.nombre||'','Módulo':m.nombre||'','Estado':EST[estadoOf(m)].l,'Responsables':respText(m)||respText(p,SIN_RESP),'Avance (%)':modProgress(m),'Inicio':m.fechaInicio||'','Cierre tentativo':m.fechaTentativa||'','Cierre':modDone(m)?(m.fechaCierre||''):'','Situación':modTentVencida(p,m)?'Cierre tentativo vencido':''}));
+    arr(p.mejoras).forEach(j=>mejoras.push({'Proyecto':p.nombre||'','Mejora':j.descripcion||'','Inicio':j.inicio||'','Cierre tentativo':j.fechaTentativa||'','Cierre':j.cierre||'','Situación':j.cierre?tentStatus(j.fechaTentativa,j.cierre):(mejTentVencida(j)?'Cierre tentativo vencido':'Abierta')}));
     const push=(f,mod)=>secciones.push({'Proyecto':p.nombre||'','Módulo':mod||'(general)','Sección':f.nombre||'','Estado':SEC_L[f.estado]||'Pendiente','Inicio':f.inicio||'','Terminó':f.fin||''});
     arr(p.fases).forEach(f=>push(f,''));mods(p).forEach(m=>arr(m.fases).forEach(f=>push(f,m.nombre)));
   });
   const kp=$$('#kpis .kpi').map(k=>({t:k.querySelector('h2').textContent,v:k.querySelector('.val').textContent}));
   return {titulo:'Tablero de proyectos — Equipo ERP',subtitulo:filtros.length?filtros.join(' · '):'Todos los proyectos',
-    generado:new Date(),proyectos,modulos,secciones,kpis:kp,nota:$('#methodNote').textContent};
+    generado:new Date(),proyectos,modulos,secciones,mejoras,kpis:kp,nota:$('#methodNote').textContent};
 }
 async function exportExcel(){
   try{toast('Preparando el Excel…','info');await TableroExport.excel(exportContext(filtered()));toast('Excel descargado');}
@@ -1374,8 +1441,8 @@ function printProject(id){
     tablas:[
       {titulo:'Módulos',filas:mods(p).map(m=>({'Módulo':m.nombre,'Estado':EST[estadoOf(m)].l,'Responsables':respText(m)||respText(p,SIN_RESP),'Avance':modProgress(m)+'%','Inicio':fmtD(m.fechaInicio),'Cierre tentativo':m.fechaTentativa?fmtD(m.fechaTentativa):'','Cierre':modDone(m)?fmtD(m.fechaCierre):''}))},
       {titulo:'Secciones',filas:secs(p.fases,'').concat(...mods(p).map(m=>secs(m.fases,m.nombre)))},
-      {titulo:'Cambios del cierre tentativo',filas:arr(p.cambiosTentativa).map(x=>({'De':'Proyecto',...x})).concat(...mods(p).map(m=>arr(m.cambiosTentativa).map(x=>({'De':'Módulo '+m.nombre,...x})))).sort((a,b)=>(a.fecha||'').localeCompare(b.fecha||'')).map(x=>({'Dónde':x['De'],'De':x.de?fmtD(x.de):'—','A':fmtD(x.a),'Motivo':x.motivo||'Fecha inicial','Quién':x.autorNombre||'','Cuándo':x.fecha?fmtDT(x.fecha):''}))},
-      {titulo:'Mejoras',filas:arr(p.mejoras).map(m=>({'Mejora':m.descripcion,'Inicio':fmtD(m.inicio),'Cierre':m.cierre?fmtD(m.cierre):'Abierta'}))},
+      {titulo:'Cambios del cierre tentativo',filas:arr(p.cambiosTentativa).map(x=>({'De':'Proyecto',...x})).concat(...mods(p).map(m=>arr(m.cambiosTentativa).map(x=>({'De':'Módulo '+m.nombre,...x}))),...arr(p.mejoras).map(j=>arr(j.cambiosTentativa).map(x=>({'De':'Mejora '+cut(j.descripcion,40),...x})))).sort((a,b)=>(a.fecha||'').localeCompare(b.fecha||'')).map(x=>({'Dónde':x['De'],'De':x.de?fmtD(x.de):'—','A':fmtD(x.a),'Motivo':x.motivo||'Fecha inicial','Quién':x.autorNombre||'','Cuándo':x.fecha?fmtDT(x.fecha):''}))},
+      {titulo:'Mejoras',filas:arr(p.mejoras).map(m=>({'Mejora':m.descripcion,'Inicio':fmtD(m.inicio),'Cierre tentativo':m.fechaTentativa?fmtD(m.fechaTentativa):'','Cierre':m.cierre?fmtD(m.cierre):'Abierta','Situación':tentStatus(m.fechaTentativa,m.cierre)}))},
       {titulo:'Bitácora',filas:arr(p.notas).slice().sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||'')).map(n=>({'Fecha':fmtDT(n.fecha),'Quién':n.autorNombre||'','Nota':n.texto}))},
       {titulo:'Adjuntos',filas:arr(p.adjuntos).map(a=>({'Archivo':a.nombre,'Tamaño':fmtSize(a.tamano),'Subido':fmtDT(a.subidoEn),'Quién':a.autorNombre||''}))}
     ],
