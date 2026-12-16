@@ -1,5 +1,5 @@
 /* =====================================================================
-   Tablero de proyectos — Equipo ERP (Zubex)                 versión 2.0.2
+   Tablero de proyectos — Equipo ERP (Zubex)                 versión 2.1.0
    Estructura de este archivo:
      1. Catálogos y utilidades
      2. Cálculos (avance, fechas, atención, permisos)
@@ -13,7 +13,7 @@
 'use strict';
 
 /* ===================== 1. Catálogos y utilidades ===================== */
-const APP_VERSION='2.0.2';
+const APP_VERSION='2.1.0';
 const CFG=Object.assign({diasEstancado:15,diasPapelera:30,dominioUsuarios:'tablero-erp.local'},window.TABLERO_CONFIG||{});
 const ESTADOS=[
   {k:'espera',l:'En espera',v:'--st-espera'},
@@ -156,7 +156,17 @@ function userNameOf(id){return teamName(id)||(id&&id===S.userId?S.userName:'')||
 function sinMovDias(r){const t=new Date(r.actualizado_en||r.p.actualizado||Date.now());return Math.floor((Date.now()-t)/DAY);}
 function isBlocked(p){return !closedP(p)&&!!(p.bloqueo&&p.bloqueo.activo);}
 function isStale(r){const e=estadoOf(r.p);return (e==='progreso'||(e==='mejoras'&&openMej(r.p).length>0))&&sinMovDias(r)>=CFG.diasEstancado;}
-function tentVencida(p){const t=parseD(p.fechaTentativa);return !closedP(p)&&!!t&&t<today();}
+function tentVencidaProy(p){const t=parseD(p.fechaTentativa);return !closedP(p)&&!!t&&t<today();}
+function modTentVencida(p,m){const t=parseD(m.fechaTentativa);return !closedP(p)&&!modDone(m)&&!!t&&t<today();}
+function modsVencidos(p){return mods(p).filter(m=>modTentVencida(p,m));}
+/* Cierre tentativo vencido: el del proyecto o el de alguno de sus módulos abiertos */
+function tentVencida(p){return tentVencidaProy(p)||modsVencidos(p).length>0;}
+function tentVencidaTxt(p){
+  const t=[];
+  if(tentVencidaProy(p))t.push(`proyecto (${fmtD(p.fechaTentativa)})`);
+  modsVencidos(p).forEach(m=>t.push(`${m.nombre} (${fmtD(m.fechaTentativa)})`));
+  return t.join(', ');
+}
 function needsAttention(r){return isBlocked(r.p)||isStale(r)||tentVencida(r.p);}
 
 /* Permisos: responsables del proyecto o de sus módulos, quien lo creó y administradores */
@@ -499,13 +509,15 @@ function badgesHTML(r){
   const p=r.p,b=[];
   if(isBlocked(p))b.push(`<span class="badge bad" title="${esc(p.bloqueo.motivo||'')}">${ICON.lock}Bloqueado${p.bloqueo.espera?': esperando a '+esc(p.bloqueo.espera):''}</span>`);
   if(isStale(r))b.push(`<span class="badge bad-o">Sin movimiento ${nd(sinMovDias(r))}</span>`);
-  if(tentVencida(p))b.push(`<span class="badge bad-o">Cierre tentativo vencido (${esc(fmtD(p.fechaTentativa))})</span>`);
+  if(tentVencidaProy(p))b.push(`<span class="badge bad-o">Cierre tentativo vencido (${esc(fmtD(p.fechaTentativa))})</span>`);
+  const mv=modsVencidos(p);
+  if(mv.length)b.push(`<span class="badge bad-o" title="${esc(mv.map(m=>m.nombre+': '+fmtD(m.fechaTentativa)).join(', '))}">${mv.length===1?`Módulo ${esc(mv[0].nombre)}: cierre tentativo vencido`:`${mv.length} módulos con cierre tentativo vencido`}</span>`);
   return b.length?`<div class="badges">${b.join('')}</div>`:'';
 }
 function cardHTML(r){
   const p=r.p,e=EST[estadoOf(p)],pr=progress(p),ss=allSecs(p),ms=mods(p),om=openMej(p);
   const left=estadoOf(p)==='mejoras'&&om.length?`Mejora desde ${fmtD(minIso(om.map(m=>m.inicio)))}`:
-    (!closedP(p)&&p.fechaTentativa&&!tentVencida(p)?`Cierre tentativo ${fmtD(p.fechaTentativa)}`:ageText(p,closedP(p)));
+    (!closedP(p)&&p.fechaTentativa&&!tentVencidaProy(p)?`Cierre tentativo ${fmtD(p.fechaTentativa)}`:ageText(p,closedP(p)));
   const modList=ms.length?`<ul class="mods">${ms.slice(0,4).map(m=>`<li style="--c:var(${EST[estadoOf(m)].v})" title="${esc(m.nombre)}: ${EST[estadoOf(m)].l}"><span class="dot"></span><span class="mn">${esc(m.nombre)}</span><span>${modProgress(m)}%</span></li>`).join('')}${ms.length>4?`<li class="more">${ms.length-4} más</li>`:''}</ul>`:'';
   const right=estadoOf(p)==='mejoras'?`${om.length} ${om.length===1?'mejora abierta':'mejoras abiertas'}`:(ms.length?`${ms.length} ${ms.length===1?'módulo':'módulos'}`:(ss.length?`${ss.filter(x=>x.estado==='hecha').length}/${ss.length} secciones`:'Sin secciones'));
   const drag=canEdit(r)?' draggable="true"':'';
@@ -591,8 +603,10 @@ function renderTimeline(list){
       mods(p).filter(m=>parseD(m.fechaInicio)).sort((a,b)=>parseD(a.fechaInicio)-parseD(b.fechaInicio)).forEach(m=>{
         const ms=parseD(m.fechaInicio),mc=modDone(m)&&parseD(m.fechaCierre),me=mc||t;
         const mk=p.id+'/'+m.id,mOpen=S.tlModOpen.has(mk),nsec=arr(m.fases).filter(f=>f.estado!=='pendiente'&&parseD(f.inicio)).length;
-        rows.push({cls:'sub',p,label:m.nombre,title:fullName(p,m),sub:[respText(m),ageText(m,modDone(m))].filter(Boolean).join(' — '),
-          segs:[spanSeg(ms,me,mc?'--st-terminado':'--st-progreso',{open:!mc,label:nd(ndays(ms,me)),title:`${fullName(p,m)}: desde ${fmtD(m.fechaInicio)}${mc?' hasta '+fmtD(m.fechaCierre):', en curso'} (${nd(ndays(ms,me))})`})],marks:[],
+        const mft=parseD(m.fechaTentativa),mMarks=[];
+        if(mft&&!mc)mMarks.push({d:mft,cls:'tl-tent sm'+(mft<t?' late':''),title:`Cierre tentativo de ${m.nombre}: ${fmtD(m.fechaTentativa)}`});
+        rows.push({cls:'sub'+(modTentVencida(p,m)?' late':''),p,label:m.nombre,title:fullName(p,m),sub:[respText(m),ageText(m,modDone(m)),!mc&&m.fechaTentativa?'cierre tentativo '+fmtD(m.fechaTentativa):''].filter(Boolean).join(' — '),
+          segs:[spanSeg(ms,me,mc?'--st-terminado':'--st-progreso',{open:!mc,label:nd(ndays(ms,me)),title:`${fullName(p,m)}: desde ${fmtD(m.fechaInicio)}${mc?' hasta '+fmtD(m.fechaCierre):', en curso'} (${nd(ndays(ms,me))})`})],marks:mMarks,
           toggle:nsec?{key:mk,open:mOpen,kind:'m',n:nsec}:null});
         if(mOpen)rows.push(...secRows(m.fases,p,true,t));
       });
@@ -764,15 +778,27 @@ function secListHTML(fases,scope,ed){
 }
 function moduleHTML(p,m,ed){
   const e=EST[estadoOf(m)],pr=modProgress(m),f=arr(m.fases),done=modDone(m);
-  const sub=[respText(m)||('Responsables del proyecto'),ageText(m,done),f.length?`${f.filter(x=>x.estado==='hecha').length}/${f.length} secciones`:'Sin secciones'].filter(Boolean).join(', ');
+  const venc=modTentVencida(p,m);
+  const tent=!done&&m.fechaTentativa?`${venc?'cierre tentativo vencido':'cierre tentativo'} ${fmtD(m.fechaTentativa)}`:'';
+  const sub=[respText(m)||('Responsables del proyecto'),ageText(m,done),tent,f.length?`${f.filter(x=>x.estado==='hecha').length}/${f.length} secciones`:'Sin secciones'].filter(Boolean).join(', ');
+  const ft=parseD(m.fechaTentativa),c=parseD(m.fechaCierre),log=arr(m.cambiosTentativa).slice().reverse();
+  const estado=done?(c?(ft?(c<=ft?`Se cerró el ${fmtD(m.fechaCierre)}, a tiempo`:`Se cerró el ${fmtD(m.fechaCierre)}, ${nd(ndays(ft,c))} después de lo tentativo`):`Se cerró el ${fmtD(m.fechaCierre)}`):'Terminado')
+    :(ft?(Math.round((ft-today())/DAY)<0?`Vencido hace ${nd(-Math.round((ft-today())/DAY))}`:Math.round((ft-today())/DAY)===0?'Es hoy':`Faltan ${nd(Math.round((ft-today())/DAY))}`):'Sin cierre tentativo');
+  const fechas=`<div class="m-dates${venc?' late':''}">
+      <div><span>Cierre tentativo</span><b>${m.fechaTentativa?esc(fmtD(m.fechaTentativa)):'Sin definir'}</b></div>
+      <div><span>Cierre</span><b>${done&&m.fechaCierre?esc(fmtD(m.fechaCierre)):'Al terminar'}</b></div>
+      <p>${esc(estado)}</p>
+      ${ed&&!done&&!closedP(p)?`<button type="button" class="btn btn-sm" data-mod-tent="${esc(m.id)}">${m.fechaTentativa?'Cambiar cierre tentativo':'Definir cierre tentativo'}</button>`:''}
+    </div>
+    ${log.length?`<ol class="tent-log m-log">${log.map(x=>`<li><b>${x.de?esc(fmtD(x.de))+' → ':''}${esc(fmtD(x.a))}</b>${x.motivo?`<span>${esc(x.motivo)}</span>`:'<span>Fecha inicial</span>'}<small>${esc(x.autorNombre||'')}${x.fecha?', '+esc(fmtDT(x.fecha)):''}</small></li>`).join('')}</ol>`:''}`;
   return `<details class="mod" data-mod="${esc(m.id)}" style="--c:var(${e.v})"${S.modOpen.has(m.id)?' open':''}>
     <summary><span class="chev" aria-hidden="true">${ICON.chev}</span>
       <span class="m-name">${esc(m.nombre||'Módulo')}<small>${esc(sub)}</small></span>
-      <span class="chip">${e.l}</span>
+      <span class="chip${venc?' late':''}">${venc?'Cierre vencido':e.l}</span>
       <span class="m-bar"><span class="bar"><i style="width:${pr}%"></i></span><b>${pr}%</b></span>
       ${ed?`<span class="m-acts"><button type="button" class="btn btn-sm" data-mod-edit="${esc(m.id)}">${ICON.edit}Editar</button><button type="button" class="btn btn-sm" data-sec-add="${esc(m.id)}">${ICON.plus}Agregar sección</button></span>`:''}
     </summary>
-    <div class="mod-body">${secListHTML(f,m.id,ed)}</div>
+    <div class="mod-body">${fechas}${secListHTML(f,m.id,ed)}</div>
   </details>`;
 }
 function renderProject(){
@@ -801,7 +827,9 @@ function renderProject(){
   if(r.eliminado_en)alerts.push(`<div class="alert bad"><b>Este proyecto está en la papelera.</b> Se borra definitivamente el ${esc(fmtDL(iso(addDays(new Date(r.eliminado_en),CFG.diasPapelera))))}. <button type="button" class="btn btn-sm" data-act="restore">Restaurar</button></div>`);
   if(isBlocked(p)){const b=p.bloqueo;alerts.push(`<div class="alert bad">${ICON.lock}<div><b>Bloqueado${b.espera?': esperando a '+esc(b.espera):''}.</b> ${esc(b.motivo||'')}<small>Desde ${esc(fmtD(b.desde))}${b.autorNombre?', lo marcó '+esc(b.autorNombre):''}</small></div>${ed?'<button type="button" class="btn btn-sm" data-act="unblock">Quitar bloqueo</button>':''}</div>`);}
   if(isStale(r))alerts.push(`<div class="alert warn"><div><b>Sin movimiento en ${nd(sinMovDias(r))}.</b> Nadie ha modificado este proyecto desde el ${esc(fmtDL(iso(new Date(r.actualizado_en))))}.</div></div>`);
-  if(tentVencida(p))alerts.push(`<div class="alert warn"><div><b>El cierre tentativo ya pasó</b> (${esc(fmtDL(p.fechaTentativa))}).${ed?' Cámbialo y anota el motivo, o cierra el proyecto.':''}</div>${ed?'<button type="button" class="btn btn-sm" data-act="tent">Cambiar cierre tentativo</button>':''}</div>`);
+  if(tentVencidaProy(p))alerts.push(`<div class="alert warn"><div><b>El cierre tentativo ya pasó</b> (${esc(fmtDL(p.fechaTentativa))}).${ed?' Cámbialo y anota el motivo, o cierra el proyecto.':''}</div>${ed?'<button type="button" class="btn btn-sm" data-act="tent">Cambiar cierre tentativo</button>':''}</div>`);
+  const mv=modsVencidos(p);
+  if(mv.length)alerts.push(`<div class="alert warn"><div><b>${mv.length===1?'Un módulo tiene':`${mv.length} módulos tienen`} el cierre tentativo vencido:</b> ${mv.map(m=>`${esc(m.nombre)} (${esc(fmtD(m.fechaTentativa))})`).join(', ')}.${ed?' Ábrelo para cambiar la fecha y anotar el motivo.':''}</div></div>`);
   if(!ed&&!r.eliminado_en)alerts.push(`<div class="alert info"><div>Solo los responsables del proyecto y los administradores pueden editarlo. Tú puedes consultarlo y descargar sus archivos.</div></div>`);
 
   const notas=arr(p.notas).slice().sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||''));
@@ -985,11 +1013,16 @@ function openProjectForm(id){
     }
   });
 }
-function openTentativa(id){
-  const r=rowOf(id);if(!r)return;const p=r.p,prev=p.fechaTentativa||'';
+function pushTent(o,nueva,mot){
+  o.cambiosTentativa=arr(o.cambiosTentativa).concat(Object.assign({de:o.fechaTentativa||'',a:nueva,motivo:mot},stamp())).slice(-100);
+  o.fechaTentativa=nueva;
+}
+function openTentativa(id,mid){
+  const r=rowOf(id);if(!r)return;const m=mid?getMod(r.p,mid):null;if(mid&&!m)return;
+  const o=m||r.p,prev=o.fechaTentativa||'',quien=m?`el módulo "${m.nombre}"`:'el proyecto';
   modal({
-    title:prev?'Cambiar cierre tentativo':'Definir cierre tentativo',
-    sub:prev?`Actual: ${fmtDL(prev)}. El motivo queda guardado en el proyecto.`:'Fecha en que se espera cerrar el proyecto. Se puede ir ajustando.',
+    title:(prev?'Cambiar cierre tentativo':'Definir cierre tentativo')+(m?' del módulo':''),
+    sub:prev?`${m?m.nombre+'. ':''}Actual: ${fmtDL(prev)}. El motivo queda guardado en ${quien}.`:`Fecha en que se espera cerrar ${quien}. Se puede ir ajustando.`,
     ok:'Guardar fecha',
     body:`<div class="grid2">${F.date('fecha','Nueva fecha',prev||'')}<span></span>${F.area('motivo',prev?'Motivo del cambio':'Comentario (opcional)','',{max:500,ph:prev?'Ej. Se esperan datos de Calidad':'',auto:false})}</div>`,
     async onSubmit(f){
@@ -998,9 +1031,9 @@ function openTentativa(id){
       if(nueva===prev)return modalErr('Es la misma fecha que ya tiene.',f.fecha),false;
       if(prev&&!mot)return modalErr('Escribe el motivo del cambio.',f.motivo),false;
       return await mutate(id,q=>{
-        q.cambiosTentativa=arr(q.cambiosTentativa).concat(Object.assign({de:q.fechaTentativa||'',a:nueva,motivo:mot},stamp())).slice(-100);
-        q.fechaTentativa=nueva;
-      },{toast:prev?'Cierre tentativo actualizado':'Cierre tentativo definido'});
+        const t=mid?getMod(q,mid):q;if(!t)return false;
+        pushTent(t,nueva,mot);
+      },{toast:(prev?'Cierre tentativo actualizado':'Cierre tentativo definido')+(m?' en el módulo':'')});
     }
   });
 }
@@ -1038,32 +1071,49 @@ function openModuleForm(pid,mid){
       ${F.text('nombre','Nombre del módulo',m&&m.nombre,{full:true,max:100,auto:true})}
       ${F.people('mResps','Responsables')}
       ${F.select('estado','Estado',MOD_ESTADOS.map(e=>[e.k,e.l]),m?estadoOf(m):'espera')}
-      ${m?F.date('fechaInicio','Inicio',m.fechaInicio,{max:todayIso()}):'<span></span>'}
-      ${m?F.date('fechaCierre','Cierre',m.fechaCierre,{id:'mCierreWrap',max:todayIso(),hidden:!modDone(m),hint:'Se pone sola al terminar sus secciones.'}):''}
+      ${F.date('fechaInicio','Inicio',m&&m.fechaInicio,{max:todayIso(),hint:'Se pone sola al avanzar su primera sección.'})}
+      ${F.date('fechaTentativa','Cierre tentativo',m&&m.fechaTentativa,{hint:m&&m.fechaTentativa?'Si la cambias, se te pedirá el motivo.':'Opcional. Se puede ir ajustando.'})}
+      ${F.date('fechaCierre','Fecha de cierre',m&&m.fechaCierre,{id:'mCierreWrap',max:todayIso(),hidden:!(m&&modDone(m)),hint:'Se pone sola al terminar sus secciones; cámbiala si se cerró otro día.'})}
+      <label class="full" id="mMotivoWrap" hidden>Motivo del cambio de cierre tentativo<textarea name="motivoTent" maxlength="500" placeholder="Ej. El área pidió una validación adicional"></textarea></label>
     </div>`,
     onOpen(f){
       S.modResps=rsel;
       mountPeople($('#mResps'),rsel,list=>{S.modResps=list;},{placeholder:respText(r.p)?`Igual que el proyecto (${respText(r.p)})`:'Elegir responsables'});
-      if(m)f.estado.addEventListener('change',()=>{$('#mCierreWrap').hidden=f.estado.value!=='terminado';if(f.estado.value==='terminado'&&!f.fechaCierre.value)f.fechaCierre.value=todayIso();});
+      const t0=m&&m.fechaTentativa||'';
+      const sync=()=>{
+        $('#mCierreWrap').hidden=f.estado.value!=='terminado';
+        if(f.estado.value==='terminado'&&!f.fechaCierre.value)f.fechaCierre.value=todayIso();
+        $('#mMotivoWrap').hidden=!(t0&&f.fechaTentativa.value!==t0);
+      };
+      f.estado.addEventListener('change',sync);f.fechaTentativa.addEventListener('input',sync);f.fechaTentativa.addEventListener('change',sync);
+      sync();
     },
     async onSubmit(f){
       const nombre=f.nombre.value.trim();
       if(!nombre)return modalErr('Escribe el nombre del módulo.',f.nombre),false;
       const rs=(S.modResps||[]).slice(),est=f.estado.value;
+      const fi=f.fechaInicio.value,fc=est==='terminado'?f.fechaCierre.value:'',tent=f.fechaTentativa.value,t0=m&&m.fechaTentativa||'';
+      if(fi&&parseD(fi)>today())return modalErr('La fecha de inicio no puede ser futura.',f.fechaInicio),false;
+      if(fc&&parseD(fc)>today())return modalErr('La fecha de cierre no puede ser futura.',f.fechaCierre),false;
+      if(fi&&fc&&parseD(fc)<parseD(fi))return modalErr('El cierre no puede ser antes del inicio.',f.fechaCierre),false;
+      if(t0&&tent!==t0&&!f.motivoTent.value.trim())return modalErr('Escribe el motivo del cambio de cierre tentativo.',f.motivoTent),false;
+      const fechas=x=>{
+        if(fi)x.fechaInicio=fi;
+        if(est==='terminado'&&fc){x.fechaCierre=fc;if(!x.fechaInicio||parseD(x.fechaInicio)>parseD(fc))x.fechaInicio=fc;}
+        if((x.fechaTentativa||'')!==tent&&tent!==t0)pushTent(x,tent,t0?f.motivoTent.value.trim():'');
+      };
       if(!m){
         const nm={id:uid('m'),nombre,responsables:[],estado:'espera',fechaInicio:'',fases:[]};
         setResps(nm,rs);
-        return await mutate(pid,q=>{setEstado(nm,est);q.modulos=mods(q).concat(nm);if(est!=='espera')touchStart(q);},{toast:'Módulo agregado'});
+        return await mutate(pid,q=>{const x=clone(nm);setEstado(x,est);fechas(x);q.modulos=mods(q).concat(x);if(est!=='espera')touchStart(q);},{toast:'Módulo agregado'});
       }
-      const fi=f.fechaInicio.value,fc=f.fechaCierre?f.fechaCierre.value:'';
-      if(fi&&parseD(fi)>today())return modalErr('La fecha de inicio no puede ser futura.',f.fechaInicio),false;
-      if(est==='terminado'&&fi&&fc&&parseD(fc)<parseD(fi))return modalErr('El cierre no puede ser antes del inicio.',f.fechaCierre),false;
       return await mutate(pid,q=>{
         const x=getMod(q,mid);if(!x)return false;
-        x.nombre=nombre;setResps(x,rs);setEstado(x,est);x.fechaInicio=fi;
-        if(est==='terminado'&&fc)x.fechaCierre=fc;
+        x.nombre=nombre;setResps(x,rs);setEstado(x,est);
+        if(!fi&&est==='espera')x.fechaInicio='';
+        fechas(x);
         if(est!=='espera')touchStart(q);
-      },{toast:'Módulo actualizado',conflict:latest=>{const lm=getMod(latest,mid);return lm?changedFields(base,lm,[['nombre','el nombre del módulo'],['estado','el estado del módulo',o=>estadoOf(o)],['responsables','los responsables del módulo',o=>resps(o).map(z=>z.id).sort()]]):['el módulo'];}});
+      },{toast:'Módulo actualizado',conflict:latest=>{const lm=getMod(latest,mid);return lm?changedFields(base,lm,[['nombre','el nombre del módulo'],['estado','el estado del módulo',o=>estadoOf(o)],['responsables','los responsables del módulo',o=>resps(o).map(z=>z.id).sort()],['fechaTentativa','el cierre tentativo del módulo',o=>o.fechaTentativa||'']]):['el módulo'];}});
     }
   });
 }
@@ -1230,6 +1280,7 @@ function bindProject(){
       return;
     }
     const me=t.closest('[data-mod-edit]');if(me){e.preventDefault();openModuleForm(id,me.dataset.modEdit);return;}
+    const mt=t.closest('[data-mod-tent]');if(mt){openTentativa(id,mt.dataset.modTent);return;}
     const sa=t.closest('[data-sec-add]');if(sa){e.preventDefault();openSectionForm(id,sa.dataset.secAdd);return;}
     const se=t.closest('[data-sec-edit]');if(se){openSectionForm(id,se.dataset.scope,se.dataset.secEdit);return;}
     const sc=t.closest('[data-sec-cycle]');if(sc){
@@ -1289,7 +1340,7 @@ function bindTrash(){
 function exportContext(list){
   const filtros=[S.f.resp&&('Responsable: '+((allPeople().find(x=>x.id===S.f.resp)||{}).nombre||'')),S.f.tipo&&('Tipo: '+S.f.tipo),S.f.depto&&('Departamento: '+S.f.depto),
     S.f.sit&&('Situación: '+$('#fSit').selectedOptions[0].textContent),S.f.q&&('Búsqueda: '+S.f.q)].filter(Boolean);
-  const situ=r=>[isBlocked(r.p)&&'Bloqueado',isStale(r)&&`Sin movimiento ${nd(sinMovDias(r))}`,tentVencida(r.p)&&'Cierre tentativo vencido'].filter(Boolean).join('; ');
+  const situ=r=>[isBlocked(r.p)&&'Bloqueado',isStale(r)&&`Sin movimiento ${nd(sinMovDias(r))}`,tentVencida(r.p)&&('Cierre tentativo vencido: '+tentVencidaTxt(r.p))].filter(Boolean).join('; ');
   const proyectos=list.map(r=>{const p=r.p;return {
     'Proyecto':p.nombre||'','Estado':EST[estadoOf(p)].l,'Responsables':respText(p,SIN_RESP),'Tipo':p.tipo||'','Prioridad':PRIO_L[p.prioridad]||'Media',
     'Se ve con':(p.contacto&&p.contacto.nombre)||'','Departamento':deptoOf(p),'Avance (%)':progress(p),
@@ -1298,7 +1349,7 @@ function exportContext(list){
     'Última actividad':r.actualizado_en?iso(new Date(r.actualizado_en)):''};});
   const modulos=[],secciones=[];
   list.forEach(r=>{const p=r.p;
-    mods(p).forEach(m=>modulos.push({'Proyecto':p.nombre||'','Módulo':m.nombre||'','Estado':EST[estadoOf(m)].l,'Responsables':respText(m)||respText(p,SIN_RESP),'Avance (%)':modProgress(m),'Inicio':m.fechaInicio||'','Cierre':modDone(m)?(m.fechaCierre||''):''}));
+    mods(p).forEach(m=>modulos.push({'Proyecto':p.nombre||'','Módulo':m.nombre||'','Estado':EST[estadoOf(m)].l,'Responsables':respText(m)||respText(p,SIN_RESP),'Avance (%)':modProgress(m),'Inicio':m.fechaInicio||'','Cierre tentativo':m.fechaTentativa||'','Cierre':modDone(m)?(m.fechaCierre||''):'','Situación':modTentVencida(p,m)?'Cierre tentativo vencido':''}));
     const push=(f,mod)=>secciones.push({'Proyecto':p.nombre||'','Módulo':mod||'(general)','Sección':f.nombre||'','Estado':SEC_L[f.estado]||'Pendiente','Inicio':f.inicio||'','Terminó':f.fin||''});
     arr(p.fases).forEach(f=>push(f,''));mods(p).forEach(m=>arr(m.fases).forEach(f=>push(f,m.nombre)));
   });
@@ -1318,12 +1369,12 @@ function printProject(id){
     titulo:p.nombre||'Sin nombre',subtitulo:`${EST[estadoOf(p)].l}, avance ${progress(p)}%`,generado:new Date(),
     hechos:[['Responsables',respText(p,'—')],['Tipo',p.tipo||'—'],['Prioridad',PRIO_L[p.prioridad]||'Media'],['Se ve con',contactoTxt(p)||'—'],
       ['Inicio',fmtD(p.fechaInicio)],['Cierre tentativo',p.fechaTentativa?fmtD(p.fechaTentativa):'Sin definir'],['Cierre',closedP(p)?fmtD(p.fechaCierre):'—'],
-      ['Situación',[isBlocked(p)&&('Bloqueado: '+p.bloqueo.motivo),isStale(r)&&`Sin movimiento ${nd(sinMovDias(r))}`,tentVencida(p)&&'Cierre tentativo vencido'].filter(Boolean).join('; ')||'En orden']],
+      ['Situación',[isBlocked(p)&&('Bloqueado: '+p.bloqueo.motivo),isStale(r)&&`Sin movimiento ${nd(sinMovDias(r))}`,tentVencida(p)&&('Cierre tentativo vencido: '+tentVencidaTxt(p))].filter(Boolean).join('; ')||'En orden']],
     descripcion:p.descripcion||'',
     tablas:[
-      {titulo:'Módulos',filas:mods(p).map(m=>({'Módulo':m.nombre,'Estado':EST[estadoOf(m)].l,'Responsables':respText(m)||respText(p,SIN_RESP),'Avance':modProgress(m)+'%','Inicio':fmtD(m.fechaInicio),'Cierre':modDone(m)?fmtD(m.fechaCierre):''}))},
+      {titulo:'Módulos',filas:mods(p).map(m=>({'Módulo':m.nombre,'Estado':EST[estadoOf(m)].l,'Responsables':respText(m)||respText(p,SIN_RESP),'Avance':modProgress(m)+'%','Inicio':fmtD(m.fechaInicio),'Cierre tentativo':m.fechaTentativa?fmtD(m.fechaTentativa):'','Cierre':modDone(m)?fmtD(m.fechaCierre):''}))},
       {titulo:'Secciones',filas:secs(p.fases,'').concat(...mods(p).map(m=>secs(m.fases,m.nombre)))},
-      {titulo:'Cambios del cierre tentativo',filas:arr(p.cambiosTentativa).map(x=>({'De':x.de?fmtD(x.de):'—','A':fmtD(x.a),'Motivo':x.motivo||'Fecha inicial','Quién':x.autorNombre||'','Cuándo':x.fecha?fmtDT(x.fecha):''}))},
+      {titulo:'Cambios del cierre tentativo',filas:arr(p.cambiosTentativa).map(x=>({'De':'Proyecto',...x})).concat(...mods(p).map(m=>arr(m.cambiosTentativa).map(x=>({'De':'Módulo '+m.nombre,...x})))).sort((a,b)=>(a.fecha||'').localeCompare(b.fecha||'')).map(x=>({'Dónde':x['De'],'De':x.de?fmtD(x.de):'—','A':fmtD(x.a),'Motivo':x.motivo||'Fecha inicial','Quién':x.autorNombre||'','Cuándo':x.fecha?fmtDT(x.fecha):''}))},
       {titulo:'Mejoras',filas:arr(p.mejoras).map(m=>({'Mejora':m.descripcion,'Inicio':fmtD(m.inicio),'Cierre':m.cierre?fmtD(m.cierre):'Abierta'}))},
       {titulo:'Bitácora',filas:arr(p.notas).slice().sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||'')).map(n=>({'Fecha':fmtDT(n.fecha),'Quién':n.autorNombre||'','Nota':n.texto}))},
       {titulo:'Adjuntos',filas:arr(p.adjuntos).map(a=>({'Archivo':a.nombre,'Tamaño':fmtSize(a.tamano),'Subido':fmtDT(a.subidoEn),'Quién':a.autorNombre||''}))}

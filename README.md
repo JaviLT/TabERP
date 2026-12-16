@@ -46,6 +46,9 @@ La versión aparece al pie del tablero y en la pantalla de inicio de sesión. Si
 
 | Versión | Cambios |
 |---|---|
+| 2.1.0 | Los módulos tienen cierre tentativo (con motivo en cada cambio) y fecha de cierre; un módulo con cierre tentativo vencido cuenta en "Requieren atención" |
+| 2.0.2 | El aviso de "Falta configuración" (config.js sin datos) vuelve a mostrarse en pantalla |
+| 2.0.1 | Si Supabase no responde o hay un error, la página lo dice en pantalla en lugar de quedarse vacía |
 | 2.0.0 | Imagen institucional con logo oficial; página aparte por proyecto; módulos contraídos con Editar y Agregar sección; secciones en lugar de fases; ventanas emergentes para todas las acciones; cierre tentativo con motivo de cada cambio; cronograma con flechas para abrir módulos y secciones; menú del usuario; notificaciones; permisos por rol; papelera; historial de cambios; control de ediciones simultáneas; bloqueados; proyectos sin movimiento; exportar a Excel y PDF; resumen semanal, respaldo y mantener activo desde la PC rmnc; se quitó el modo de ejemplo |
 | 1.3.0 | Varios responsables, persona y departamento con quien se ve el proyecto, filtro por departamento, modo día/noche, listas con el diseño del tablero y varios balones en la canasta |
 | 1.2.0 | Adjuntos por proyecto con la canasta de básquetbol (Supabase Storage) |
