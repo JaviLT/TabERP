@@ -13,16 +13,24 @@
 'use strict';
 
 /* ===================== 1. Catálogos y utilidades ===================== */
-const APP_VERSION='2.2.0';
+const APP_VERSION='2.3.0';
 const CFG=Object.assign({diasEstancado:15,diasPapelera:30,dominioUsuarios:'tablero-erp.local'},window.TABLERO_CONFIG||{});
 const ESTADOS=[
   {k:'espera',l:'En espera',v:'--st-espera'},
   {k:'progreso',l:'En progreso',v:'--st-progreso'},
   {k:'terminado',l:'Terminado',v:'--st-terminado'},
-  {k:'mejoras',l:'En mejora',v:'--st-mejoras'}
+  {k:'mejoras',l:'En mejora',v:'--st-mejoras'},
+  {k:'mantenimiento',l:'En mantenimiento',v:'--st-mant'}
 ];
+/* Estados posteriores al cierre: el proyecto ya terminó y se le da seguimiento */
+const POST_EST=['mejoras','mantenimiento'];
+const POST={
+  mej:{k:'mej',key:'mejoras',estado:'mejoras',v:'--st-mejoras',uno:'mejora',varios:'mejoras',el:'la',un:'una',Uno:'Mejora',Varios:'Mejoras',abierto:'abierta',abiertos:'abiertas',cerrado:'cerrada',registrado:'registrada',pref:'j'},
+  mant:{k:'mant',key:'mantenimientos',estado:'mantenimiento',v:'--st-mant',uno:'mantenimiento',varios:'mantenimientos',el:'el',un:'un',Uno:'Mantenimiento',Varios:'Mantenimientos',abierto:'abierto',abiertos:'abiertos',cerrado:'cerrado',registrado:'registrado',pref:'k'}
+};
+const MANT_T={bd:'Base de datos',falla:'Falla'};
 const EST=Object.fromEntries(ESTADOS.map(e=>[e.k,e]));
-const MOD_ESTADOS=ESTADOS.filter(e=>e.k!=='mejoras');
+const MOD_ESTADOS=ESTADOS.filter(e=>!POST_EST.includes(e.k));
 const PRIO_L={alta:'Alta',media:'Media',baja:'Baja'};
 const PRIO_R={alta:0,media:1,baja:2};
 const SEC_L={pendiente:'Pendiente',curso:'En curso',hecha:'Hecha'};
@@ -84,6 +92,7 @@ const ICON={
   users:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-5-6.7"/></svg>',
   trash:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
   out:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>',
+  ext:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
   hist:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>',
   lock:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
 };
@@ -99,6 +108,8 @@ const S={
   f:{q:'',resp:'',tipo:'',depto:'',sit:''},
   tlOpen:new Set(),        // proyectos abiertos en el cronograma
   tlModOpen:new Set(),     // módulos abiertos en el cronograma
+  avOpen:new Set(),        // proyectos abiertos en la gráfica de avance
+  avModOpen:new Set(),     // módulos abiertos en la gráfica de avance
   modOpen:new Set(),       // módulos abiertos en la página del proyecto
   hist:{id:null,rows:[],limit:30,loading:false,error:''},
   adjProjectId:null
@@ -110,8 +121,13 @@ function estadoOf(o){return EST[o&&o.estado]?o.estado:'espera';}
 const mods=p=>arr(p.modulos);
 const getMod=(p,mid)=>mods(p).find(m=>m.id===mid);
 const modDone=m=>estadoOf(m)==='terminado';
-function closedP(p){const e=estadoOf(p);return e==='terminado'||(e==='mejoras'&&!!parseD(p.fechaCierre));}
-const openMej=p=>arr(p.mejoras).filter(m=>!m.cierre);
+function closedP(p){const e=estadoOf(p);return e==='terminado'||(POST_EST.includes(e)&&!!parseD(p.fechaCierre));}
+const postItems=(p,k)=>arr(p[POST[k].key]);
+const openPost=(p,k)=>postItems(p,k).filter(m=>!m.cierre);
+const openMej=p=>openPost(p,'mej');
+const openMant=p=>openPost(p,'mant');
+/* Estado que le toca a un proyecto cerrado según lo que tenga abierto: el mantenimiento manda sobre la mejora */
+function postEstado(p){return openMant(p).length?'mantenimiento':(openMej(p).length?'mejoras':'terminado');}
 function modProgress(m){if(modDone(m))return 100;const f=arr(m.fases);return f.length?Math.round(f.filter(x=>x.estado==='hecha').length/f.length*100):0;}
 function units(p){
   const u=arr(p.fases).map(f=>f.estado==='hecha');
@@ -156,7 +172,7 @@ function userNameOf(id){return teamName(id)||(id&&id===S.userId?S.userName:'')||
 /* Atención: bloqueados, sin movimiento y cierre tentativo vencido */
 function sinMovDias(r){const t=new Date(r.actualizado_en||r.p.actualizado||Date.now());return Math.floor((Date.now()-t)/DAY);}
 function isBlocked(p){return !closedP(p)&&!!(p.bloqueo&&p.bloqueo.activo);}
-function isStale(r){const e=estadoOf(r.p);return (e==='progreso'||(e==='mejoras'&&openMej(r.p).length>0))&&sinMovDias(r)>=CFG.diasEstancado;}
+function isStale(r){const e=estadoOf(r.p);return (e==='progreso'||(POST_EST.includes(e)&&(openMej(r.p).length+openMant(r.p).length)>0))&&sinMovDias(r)>=CFG.diasEstancado;}
 function cut(x,n){x=String(x||'');return x.length>n?x.slice(0,n-1)+'…':x;}
 function tentVencidaProy(p){const t=parseD(p.fechaTentativa);return !closedP(p)&&!!t&&t<today();}
 function modTentVencida(p,m){const t=parseD(m.fechaTentativa);return !closedP(p)&&!modDone(m)&&!!t&&t<today();}
@@ -164,12 +180,14 @@ function modsVencidos(p){return mods(p).filter(m=>modTentVencida(p,m));}
 /* Cierre tentativo vencido: el del proyecto o el de alguno de sus módulos abiertos */
 function mejTentVencida(j){const t=parseD(j.fechaTentativa);return !j.cierre&&!!t&&t<today();}
 function mejsVencidas(p){return openMej(p).filter(mejTentVencida);}
-function tentVencida(p){return tentVencidaProy(p)||modsVencidos(p).length>0||mejsVencidas(p).length>0;}
+function mantsVencidos(p){return openMant(p).filter(mejTentVencida);}
+function tentVencida(p){return tentVencidaProy(p)||modsVencidos(p).length>0||mejsVencidas(p).length>0||mantsVencidos(p).length>0;}
 function tentVencidaTxt(p){
   const t=[];
   if(tentVencidaProy(p))t.push(`proyecto (${fmtD(p.fechaTentativa)})`);
   modsVencidos(p).forEach(m=>t.push(`${m.nombre} (${fmtD(m.fechaTentativa)})`));
   mejsVencidas(p).forEach(j=>t.push(`mejora "${cut(j.descripcion,40)}" (${fmtD(j.fechaTentativa)})`));
+  mantsVencidos(p).forEach(j=>t.push(`mantenimiento "${cut(j.descripcion,40)}" (${fmtD(j.fechaTentativa)})`));
   return t.join(', ');
 }
 function needsAttention(r){return isBlocked(r.p)||isStale(r)||tentVencida(r.p);}
@@ -185,11 +203,14 @@ function setEstado(o,e){
   o.historial=arr(o.historial).concat({estado:e,fecha:new Date().toISOString()}).slice(-40);
   if(e==='progreso'&&!o.fechaInicio)o.fechaInicio=t;
   if(e==='terminado'){
-    if(!(prev==='mejoras'&&o.fechaCierre))o.fechaCierre=t;
+    if(!(POST_EST.includes(prev)&&o.fechaCierre))o.fechaCierre=t;
     if(!o.fechaInicio)o.fechaInicio=o.fechaCierre;
     arr(o.mejoras).forEach(m=>{if(!m.cierre)m.cierre=t;});
+    arr(o.mantenimientos).forEach(m=>{if(!m.cierre)m.cierre=t;});
     if(o.bloqueo&&o.bloqueo.activo)endBlock(o,'Se terminó el proyecto');
-  }else if(e!=='mejoras'){
+  }else if(e==='mejoras'&&prev==='mantenimiento'){
+    arr(o.mantenimientos).forEach(m=>{if(!m.cierre)m.cierre=t;});
+  }else if(!POST_EST.includes(e)){
     delete o.fechaCierre;
   }
 }
@@ -481,31 +502,42 @@ function renderFilterOptions(){
 function renderKPIs(list){
   const ps=list.map(r=>r.p);
   const by=k=>ps.filter(p=>estadoOf(p)===k);
-  const prog=by('progreso'),esp=by('espera'),mej=by('mejoras');
+  const prog=by('progreso'),esp=by('espera'),mej=by('mejoras'),man=by('mantenimiento');
   const avg=prog.length?Math.round(prog.reduce((a,p)=>a+progress(p),0)/prog.length):0;
   const closed=ps.filter(p=>closedP(p)&&parseD(p.fechaCierre));
   const now=monthKey(today());
   const closedIn=m=>closed.filter(p=>monthKey(parseD(p.fechaCierre))===m).length;
-  const tAct=closedIn(now),tAnt=closedIn(now-1),delta=tAct-tAnt;
-  const mejCerradas=ps.flatMap(p=>arr(p.mejoras).filter(j=>parseD(j.cierre)));
-  const mejIn=m=>mejCerradas.filter(j=>monthKey(parseD(j.cierre))===m);
-  const jAct=mejIn(now),jAnt=mejIn(now-1).length,jDelta=jAct.length-jAnt;
-  const jConT=jAct.filter(j=>parseD(j.fechaTentativa)),jATiempo=jConT.filter(j=>parseD(j.cierre)<=parseD(j.fechaTentativa)).length;
-  const openM=mej.reduce((a,p)=>a+openMej(p).length,0);
+  const tAct=closedIn(now),tAnt=closedIn(now-1);
+  const dTxt=d=>d===0?'<b>sin cambio</b>':`<b class="${d>0?'up':'down'}">${d>0?'+':'−'}${Math.abs(d)}</b>`;
+  const postMes=k=>{
+    const done=ps.flatMap(p=>postItems(p,k).filter(j=>parseD(j.cierre)));
+    const inM=m=>done.filter(j=>monthKey(parseD(j.cierre))===m);
+    const act=inM(now),ant=inM(now-1).length,conT=act.filter(j=>parseD(j.fechaTentativa));
+    return {act,ant,conT,aTiempo:conT.filter(j=>parseD(j.cierre)<=parseD(j.fechaTentativa)).length};
+  };
+  const J=postMes('mej'),K=postMes('mant');
+  const openM=mej.reduce((a,p)=>a+openMej(p).length,0),openK=man.reduce((a,p)=>a+openMant(p).length,0);
   const modsAct=[...prog,...esp].reduce((a,p)=>a+mods(p).filter(m=>!modDone(m)).length,0);
   const altas=a=>a.filter(p=>p.prioridad==='alta').length;
   const att=list.filter(needsAttention),nb=list.filter(r=>isBlocked(r.p)).length,ns=list.filter(isStale).length,nv=list.filter(r=>tentVencida(r.p)).length;
-  const dTxt=d=>d===0?'<b>sin cambio</b>':`<b class="${d>0?'up':'down'}">${d>0?'+':'−'}${Math.abs(d)}</b>`;
-  const deltaTxt=dTxt(delta);
-  const k=(title,val,ctx,color,o)=>`<article class="kpi${o&&o.alert?' k-alert':''}${o&&o.btn?' kpi-btn':''}" style="--k:var(${color})"${o&&o.btn?` data-sit="${o.btn}" role="button" tabindex="0" aria-pressed="${S.f.sit===o.btn}" title="Ver solo los que requieren atención"`:''}><h2>${title}</h2><div class="val">${val}</div><div class="ctx">${ctx}</div></article>`;
+  const mesTxt=(x)=>`Mes anterior ${x.ant} → ${x.act.length}, ${dTxt(x.act.length-x.ant)}${x.conT.length?`<br>${x.aTiempo} de ${x.conT.length} a tiempo`:''}`;
+  const nF=K.act.filter(j=>j.tipo==='falla').length,nB=K.act.filter(j=>j.tipo==='bd').length;
+  const k=(title,full,val,ctx,color,o)=>`<article class="kpi${o&&o.alert?' k-alert':''}${o&&o.btn?' kpi-btn':''}" style="--k:var(${color})" data-full="${esc(full)}"${o&&o.btn?` data-sit="${o.btn}" role="button" tabindex="0" aria-pressed="${S.f.sit===o.btn}" title="Ver solo los que requieren atención"`:''}><h2>${title}</h2><div class="val">${val}</div><div class="ctx">${ctx}</div></article>`;
+  const g=(cls,title,items)=>`<section class="kgroup ${cls}" aria-label="${esc(title)}"><h3 class="kg-t">${title}</h3><div class="kg-items">${items.join('')}</div></section>`;
   $('#kpis').innerHTML=
-    k('Proyectos activos',prog.length+esp.length,modsAct?`<b>${modsAct}</b> ${modsAct===1?'módulo abierto':'módulos abiertos'}, de ${list.length} proyectos`:`de ${list.length} en total`,'--brand-ui')+
-    k('En progreso',prog.length,`Avance promedio <b>${avg}%</b>`,'--st-progreso')+
-    k('En espera',esp.length,altas(esp)?`<b>${altas(esp)}</b> de prioridad alta`:'Por arrancar','--st-espera')+
-    k('Terminados este mes',tAct,`Mes anterior ${tAnt} → ${tAct}, ${deltaTxt}`,'--st-terminado')+
-    k('En mejora',mej.length,openM?`<b>${openM}</b> ${openM===1?'mejora abierta':'mejoras abiertas'}`:'Ninguna abierta','--st-mejoras')+
-    k('Requieren atención',att.length,att.length?[nb&&`${nb} ${nb===1?'bloqueado':'bloqueados'}`,ns&&`${ns} sin movimiento`,nv&&`${nv} con cierre vencido`].filter(Boolean).join(', '):'Todo en orden','--bad',{alert:att.length>0,btn:'atencion'})+
-    k('Mejoras terminadas este mes',jAct.length,`Mes anterior ${jAnt} → ${jAct.length}, ${dTxt(jDelta)}${jConT.length?`<br>${jATiempo} de ${jConT.length} a tiempo`:''}`,'--st-mejoras');
+    g('kg-proy','Proyectos',[
+      k('Activos','Proyectos activos',prog.length+esp.length,modsAct?`<b>${modsAct}</b> ${modsAct===1?'módulo abierto':'módulos abiertos'}, de ${list.length} proyectos`:`de ${list.length} en total`,'--brand-ui'),
+      k('En espera','En espera',esp.length,altas(esp)?`<b>${altas(esp)}</b> de prioridad alta`:'Por arrancar','--st-espera'),
+      k('En progreso','En progreso',prog.length,`Avance promedio <b>${avg}%</b>`,'--st-progreso'),
+      k('Terminados del mes','Proyectos terminados en el mes',tAct,`Mes anterior ${tAnt} → ${tAct}, ${dTxt(tAct-tAnt)}`,'--st-terminado')])+
+    g('kg-mej','Mejoras',[
+      k('En mejora','Proyectos en mejora',mej.length,openM?`<b>${openM}</b> ${openM===1?'mejora abierta':'mejoras abiertas'}`:'Ninguna abierta','--st-mejoras'),
+      k('Terminadas del mes','Mejoras terminadas en el mes',J.act.length,mesTxt(J),'--st-mejoras')])+
+    g('kg-mant','Mantenimiento',[
+      k('En mantenimiento','Proyectos en mantenimiento',man.length,openK?`<b>${openK}</b> ${openK===1?'mantenimiento abierto':'mantenimientos abiertos'}`:'Ninguno abierto','--st-mant'),
+      k('Terminados del mes','Mantenimientos terminados en el mes',K.act.length,mesTxt(K)+(K.act.length?`<br>${nF} ${nF===1?'falla':'fallas'}, ${nB} de base de datos`:''),'--st-mant')])+
+    g('kg-att','Atención',[
+      k('Requieren atención','Requieren atención',att.length,att.length?[nb&&`${nb} ${nb===1?'bloqueado':'bloqueados'}`,ns&&`${ns} sin movimiento`,nv&&`${nv} con cierre vencido`].filter(Boolean).join(', '):'Todo en orden','--bad',{alert:att.length>0,btn:'atencion'})]);
 }
 
 /* ---------- Tablero ---------- */
@@ -524,6 +556,9 @@ function badgesHTML(r){
   if(mv.length)b.push(`<span class="badge bad-o" title="${esc(mv.map(m=>m.nombre+': '+fmtD(m.fechaTentativa)).join(', '))}">${mv.length===1?'1 módulo':`${mv.length} módulos`} con cierre vencido</span>`);
   const jv=mejsVencidas(p);
   if(jv.length)b.push(`<span class="badge bad-o" title="${esc(jv.map(j=>j.descripcion+': '+fmtD(j.fechaTentativa)).join(', '))}">${jv.length===1?'Mejora con cierre vencido':`${jv.length} mejoras con cierre vencido`}</span>`);
+  const kv=mantsVencidos(p);
+  if(kv.length)b.push(`<span class="badge bad-o" title="${esc(kv.map(j=>j.descripcion+': '+fmtD(j.fechaTentativa)).join(', '))}">${kv.length===1?'Mantenimiento con cierre vencido':`${kv.length} mantenimientos con cierre vencido`}</span>`);
+  if(estadoOf(p)==='mantenimiento'&&openMej(p).length)b.push(`<span class="badge info-o">También con ${openMej(p).length===1?'una mejora abierta':openMej(p).length+' mejoras abiertas'}</span>`);
   return b.length?`<div class="badges">${b.join('')}</div>`:'';
 }
 function modFechaCard(p,m){
@@ -533,12 +568,13 @@ function modFechaCard(p,m){
   return `<span class="mf${late?' late':''}" title="Cierre tentativo${late?' vencido':''}: ${esc(fmtDL(m.fechaTentativa))}">${esc(fmtD(m.fechaTentativa))}</span>`;
 }
 function cardHTML(r){
-  const p=r.p,e=EST[estadoOf(p)],pr=progress(p),ss=allSecs(p),ms=mods(p),om=openMej(p);
+  const p=r.p,e=EST[estadoOf(p)],pr=progress(p),ss=allSecs(p),ms=mods(p);
+  const pk=estadoOf(p)==='mantenimiento'?'mant':(estadoOf(p)==='mejoras'?'mej':''),om=pk?openPost(p,pk):[];
   const jt=om.filter(j=>parseD(j.fechaTentativa)).sort((a,b)=>parseD(a.fechaTentativa)-parseD(b.fechaTentativa))[0];
-  const left=estadoOf(p)==='mejoras'&&om.length?(jt?`Mejora: cierre tentativo ${fmtD(jt.fechaTentativa)}`:`Mejora desde ${fmtD(minIso(om.map(m=>m.inicio)))}`):
+  const left=pk&&om.length?(jt?`Cierre tentativo ${fmtD(jt.fechaTentativa)}`:`Desde ${fmtD(minIso(om.map(m=>m.inicio)))}`):
     (!closedP(p)&&p.fechaTentativa&&!tentVencidaProy(p)?`Cierre tentativo ${fmtD(p.fechaTentativa)}`:ageText(p,closedP(p)));
   const modList=ms.length?`<ul class="mods">${ms.slice(0,4).map(m=>`<li style="--c:var(${EST[estadoOf(m)].v})" title="${esc(m.nombre)}: ${EST[estadoOf(m)].l}"><span class="dot"></span><span class="mn">${esc(m.nombre)}</span>${modFechaCard(p,m)}<span>${modProgress(m)}%</span></li>`).join('')}${ms.length>4?`<li class="more">${ms.length-4} más</li>`:''}</ul>`:'';
-  const right=estadoOf(p)==='mejoras'?`${om.length} ${om.length===1?'mejora abierta':'mejoras abiertas'}`:(ms.length?`${ms.length} ${ms.length===1?'módulo':'módulos'}`:(ss.length?`${ss.filter(x=>x.estado==='hecha').length}/${ss.length} secciones`:'Sin secciones'));
+  const right=pk?`${om.length} ${om.length===1?POST[pk].uno+' '+POST[pk].abierto:POST[pk].varios+' '+POST[pk].abiertos}`:(ms.length?`${ms.length} ${ms.length===1?'módulo':'módulos'}`:(ss.length?`${ss.filter(x=>x.estado==='hecha').length}/${ss.length} secciones`:'Sin secciones'));
   const drag=canEdit(r)?' draggable="true"':'';
   return `<a class="card${needsAttention(r)?' att':''}" href="#proyecto/${encodeURIComponent(p.id)}" data-id="${esc(p.id)}"${drag} style="--c:var(${e.v})" aria-label="${esc(p.nombre)}, ${e.l}, avance ${pr}%">
     <div class="card-top"><h4>${esc(p.nombre||'Sin nombre')}</h4><span class="prio prio-${esc(PRIO_L[p.prioridad]?p.prioridad:'media')}">${PRIO_L[p.prioridad]||'Media'}</span></div>
@@ -553,7 +589,7 @@ function cardHTML(r){
 function renderBoard(list){
   $('#view').innerHTML=`<div class="board-scroll"><div class="board">${ESTADOS.map(e=>{
     const items=list.filter(r=>estadoOf(r.p)===e.k).sort(sortCards);
-    const emptyTxt=e.k==='mejoras'?'Arrastra aquí un proyecto terminado para registrarle una mejora':'Arrastra un proyecto aquí';
+    const emptyTxt=e.k==='mejoras'?'Arrastra aquí un proyecto terminado para registrarle una mejora':(e.k==='mantenimiento'?'Arrastra aquí un proyecto terminado para registrarle un mantenimiento':'Arrastra un proyecto aquí');
     return `<section class="col" data-estado="${e.k}" style="--c:var(${e.v})" aria-label="${e.l}">
       <div class="col-head"><h3>${e.l}</h3><span class="count">${items.length}</span></div>
       <div class="col-body">${items.map(cardHTML).join('')||`<div class="col-empty">${emptyTxt}</div>`}</div>
@@ -567,13 +603,15 @@ function projectSegments(p,t){
   if(closedP(p)&&c){
     segs.push(spanSeg(s,c,'--st-terminado',{label:nd(ndays(s,c)),title:`${p.nombre}: del ${fmtD(p.fechaInicio)} al ${fmtD(p.fechaCierre)} (${nd(ndays(s,c))})`}));
     let cur=c;
-    arr(p.mejoras).filter(m=>parseD(m.inicio)).sort((a,b)=>parseD(a.inicio)-parseD(b.inicio)).forEach(m=>{
+    const items=['mej','mant'].flatMap(k=>postItems(p,k).map(m=>({m,P:POST[k]}))).filter(x=>parseD(x.m.inicio)).sort((a,b)=>parseD(a.m.inicio)-parseD(b.m.inicio));
+    items.forEach(({m,P})=>{
       const ms=parseD(m.inicio),me=parseD(m.cierre)||t;
-      if(ms>cur)segs.push(spanSeg(cur,ms,'--st-mejoras',{gap:true,title:`${p.nombre}: cerrado, antes de la mejora`}));
-      segs.push(spanSeg(ms,me,'--st-mejoras',{mark:true,open:!m.cierre,label:nd(ndays(ms,me)),title:`Mejora: ${m.descripcion} (desde ${fmtD(m.inicio)}${m.cierre?', cerrada el '+fmtD(m.cierre):', abierta'})`}));
-      marks.push({d:ms,cls:'tl-mark',title:`Inicio de mejora (${fmtD(m.inicio)}): ${m.descripcion}`});
+      const nom=P.Uno+(P.k==='mant'&&MANT_T[m.tipo]?` (${MANT_T[m.tipo].toLowerCase()})`:'');
+      if(ms>cur)segs.push(spanSeg(cur,ms,P.v,{gap:true,title:`${p.nombre}: cerrado, antes ${P.el==='la'?'de la':'del'} ${P.uno}`}));
+      segs.push(spanSeg(ms,me,P.v,{mark:true,open:!m.cierre,label:nd(ndays(ms,me)),title:`${nom}: ${m.descripcion} (desde ${fmtD(m.inicio)}${m.cierre?', '+P.cerrado+' el '+fmtD(m.cierre):', '+P.abierto})`}));
+      marks.push({d:ms,cls:'tl-mark',c:P.v,title:`Inicio ${P.el==='la'?'de la':'del'} ${P.uno} (${fmtD(m.inicio)}): ${m.descripcion}`});
       const mt=parseD(m.fechaTentativa);
-      if(mt&&!m.cierre)marks.push({d:mt,cls:'tl-tent'+(mt<t?' late':''),title:`Cierre tentativo de la mejora: ${fmtD(m.fechaTentativa)}`});
+      if(mt&&!m.cierre)marks.push({d:mt,cls:'tl-tent'+(mt<t?' late':''),title:`Cierre tentativo ${P.el==='la'?'de la':'del'} ${P.uno}: ${fmtD(m.fechaTentativa)}`});
       if(me>cur)cur=me;
     });
   }else{
@@ -600,9 +638,10 @@ function renderTimeline(list){
     <span><i style="--c:var(--st-progreso)"></i>En curso</span>
     <span><i style="--c:var(--st-terminado)"></i>Terminado</span>
     <span><i style="--c:var(--st-mejoras)"></i>Mejora</span>
+    <span><i style="--c:var(--st-mant)"></i>Mantenimiento</span>
     <span><i style="--c:var(--bad)"></i>Bloqueado</span>
-    <span><i class="gap-i"></i>Cerrado, antes de la mejora</span>
-    <span><i class="dia"></i>Inicio de mejora</span>
+    <span><i class="gap-i"></i>Cerrado, antes de la mejora o mantenimiento</span>
+    <span><i class="dia"></i>Inicio de mejora o mantenimiento</span>
     <span><i class="tent-i"></i>Cierre tentativo</span>
     <span><i style="--c:var(--bad);width:2px"></i>Hoy</span></div>`;
   const allOpen=started.length&&started.every(r=>S.tlOpen.has(r.p.id));
@@ -614,10 +653,10 @@ function renderTimeline(list){
   }else{
     const rows=[];
     started.forEach(r=>{
-      const p=r.p,{segs,marks}=projectSegments(p,t),om=openMej(p);
+      const p=r.p,{segs,marks}=projectSegments(p,t),pk=estadoOf(p)==='mantenimiento'?'mant':(estadoOf(p)==='mejoras'?'mej':''),om=pk?openPost(p,pk):[];
       const kids=mods(p).filter(m=>parseD(m.fechaInicio)).length+arr(p.fases).filter(f=>f.estado!=='pendiente'&&parseD(f.inicio)).length;
       const open=S.tlOpen.has(p.id);
-      const sub=`${respText(p,SIN_RESP)} — ${estadoOf(p)==='mejoras'&&om.length?'Mejora desde '+fmtD(minIso(om.map(m=>m.inicio))):ageText(p,closedP(p))}`;
+      const sub=`${respText(p,SIN_RESP)} — ${pk&&om.length?POST[pk].Uno+' desde '+fmtD(minIso(om.map(m=>m.inicio))):ageText(p,closedP(p))}`;
       rows.push({cls:'proj'+(isBlocked(p)?' blocked':''),p,label:p.nombre||'Sin nombre',title:fullName(p),sub,segs,marks,toggle:kids?{key:p.id,open,kind:'p',n:kids}:null});
       if(!open)return;
       rows.push(...secRows(p.fases,p,false,t));
@@ -649,7 +688,7 @@ function renderTimeline(list){
     html+=`<div class="tl-scroll" style="margin-top:10px"><div class="tl" style="--today:${pos(t)}%">
       <div class="tl-row head"><div class="tl-label"></div><div class="tl-track">${months.map(m=>`<span class="tl-month" style="left:${pos(m)}%">${esc(mLabel(m))}</span>`).join('')}<span class="tl-today" style="left:${pos(t)}%">Hoy</span></div></div>
       ${rows.map(r=>`<div class="tl-row ${r.cls}"><div class="tl-label">${r.cls.startsWith('ph')?'':tog(r)}<div class="tl-lbl-txt"><a href="#proyecto/${encodeURIComponent(r.p.id)}" title="${esc(r.title)}">${esc(r.label)}</a>${r.sub!==undefined?`<small>${esc(r.sub)||'&nbsp;'}</small>`:''}</div></div>
-        <div class="tl-track">${grid}${r.segs.map(x=>segHTML(r,x)).join('')}${r.marks.map(m=>`<span class="${m.cls}" style="left:${pos(m.d)}%" title="${esc(m.title)}"></span>`).join('')}</div></div>`).join('')}
+        <div class="tl-track">${grid}${r.segs.map(x=>segHTML(r,x)).join('')}${r.marks.map(m=>`<span class="${m.cls}" style="left:${pos(m.d)}%${m.c?';--c:var('+m.c+')':''}" title="${esc(m.title)}"></span>`).join('')}</div></div>`).join('')}
     </div></div>`;
   }
   if(notStarted.length)html+=`<p class="nodates">Sin iniciar: ${notStarted.map(r=>`<a href="#proyecto/${encodeURIComponent(r.p.id)}">${esc(r.p.nombre||'Sin nombre')}</a>`).join(', ')}</p>`;
@@ -678,10 +717,10 @@ function renderCharts(rowsList){
   const withMods=list.filter(p=>mods(p).length).sort((a,b)=>(a.nombre||'').localeCompare(b.nombre||'','es'));
   v.innerHTML=`<div class="charts">
     <div class="panel"><div class="panel-head"><h3>Proyectos por estado</h3></div><p class="q">¿Dónde está la carga del equipo hoy? Pasa el cursor para ver qué proyectos son.</p><div class="chart-box"><canvas id="c1" aria-label="Proyectos por estado" role="img"></canvas></div></div>
-    <div class="panel"><div class="panel-head"><h3>Proyectos terminados por mes</h3></div><p class="q">Últimos 6 meses, según su fecha de cierre (los que hoy están en mejora cuentan en su mes original).</p><div class="chart-box"><canvas id="c2" aria-label="Terminados por mes" role="img"></canvas></div></div>
+    <div class="panel"><div class="panel-head"><h3>Proyectos y mejoras terminados por mes</h3></div><p class="q">Últimos 6 meses. Proyectos según su fecha de cierre (los que hoy están en mejora o mantenimiento cuentan en su mes original); mejoras según el día en que se cerraron.</p><div class="chart-box"><canvas id="c2" aria-label="Proyectos y mejoras terminados por mes" role="img"></canvas></div></div>
     <div class="panel"><div class="panel-head"><h3>Carga por responsable</h3></div><p class="q">Cada módulo cuenta por separado. Pasa el cursor para ver cuáles son.</p><div class="chart-box"><canvas id="c3" aria-label="Carga por responsable" role="img"></canvas></div></div>
     <div class="panel"><div class="panel-head"><h3>Módulos por proyecto</h3></div><p class="q">Estado de los módulos de cada proyecto que los tiene.</p>${withMods.length?'<div class="chart-box"><canvas id="c5" aria-label="Módulos por proyecto" role="img"></canvas></div>':'<p style="color:var(--muted);font-size:14px;margin:30px 0">Ningún proyecto tiene módulos todavía. Agrégalos desde la página del proyecto.</p>'}</div>
-    <div class="panel chart-wide"><div class="panel-head"><h3>Avance por proyecto y módulo</h3></div><p class="q">Proyectos en espera o en progreso; debajo de cada uno, sus módulos. Toca una barra para abrir el proyecto.</p><div class="chart-box" id="c4box"><canvas id="c4" aria-label="Avance por proyecto y módulo" role="img"></canvas></div></div>
+    <div class="panel chart-wide" id="avPanel"></div>
   </div>`;
   const ink=cssv('--muted'),inkStrong=cssv('--ink'),gridC=cssv('--line'),font=cssv('--font')||"'Poppins','Segoe UI',sans-serif";
   Chart.defaults.font.family=font;Chart.defaults.color=ink;Chart.defaults.borderColor=gridC;
@@ -695,8 +734,18 @@ function renderCharts(rowsList){
 
   const t=today(),ms=[];for(let i=5;i>=0;i--)ms.push(new Date(t.getFullYear(),t.getMonth()-i,1));
   const closed=ms.map(m=>list.filter(p=>closedP(p)&&parseD(p.fechaCierre)&&monthKey(parseD(p.fechaCierre))===monthKey(m)));
-  charts.push(new Chart($('#c2'),{type:'line',data:{labels:ms.map(m=>m.toLocaleDateString('es-MX',{month:'short',year:'2-digit'})),datasets:[{label:'Proyectos terminados',data:closed.map(a=>a.length),borderColor:cssv('--accent'),backgroundColor:cssv('--accent'),tension:0,pointRadius:4,borderWidth:2.5}]},
-    options:{responsive:true,maintainAspectRatio:false,plugins:{legend,tooltip:{callbacks:{afterLabel:c=>nameList(closed[c.dataIndex].map(p=>p.nombre||'Sin nombre'))}}},scales:{y:{beginAtZero:true,ticks:intTicks,title:{display:true,text:'Proyectos'}},x:{grid:{display:false}}}}}));
+  const mejDone=ms.map(m=>list.flatMap(p=>arr(p.mejoras).filter(j=>parseD(j.cierre)&&monthKey(parseD(j.cierre))===monthKey(m)).map(j=>({p,j}))));
+  const cP=cssv('--st-terminado'),cJ=cssv('--st-mejoras');
+  const pointVals={id:'pointVals',afterDatasetsDraw(ch){
+    const cx=ch.ctx;cx.save();cx.font=`600 11px ${font}`;cx.textAlign='center';cx.textBaseline='bottom';
+    ch.data.datasets.forEach((d,di)=>{const meta=ch.getDatasetMeta(di);if(meta.hidden)return;meta.data.forEach((pt,i)=>{if(!d.data[i])return;cx.fillStyle=d.borderColor;cx.fillText(String(d.data[i]),pt.x+(di?8:-8),pt.y-7);});});
+    cx.restore();}};
+  charts.push(new Chart($('#c2'),{type:'line',plugins:[pointVals],data:{labels:ms.map(m=>m.toLocaleDateString('es-MX',{month:'short',year:'2-digit'})),datasets:[
+      {label:'Proyectos terminados',data:closed.map(a=>a.length),borderColor:cP,backgroundColor:cP,tension:0,pointRadius:4,pointHoverRadius:6,borderWidth:2.5},
+      {label:'Mejoras terminadas',data:mejDone.map(a=>a.length),borderColor:cJ,backgroundColor:cJ,tension:0,pointRadius:4,pointHoverRadius:6,borderWidth:2.5,borderDash:[6,4],pointStyle:'rectRot'}]},
+    options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},layout:{padding:{top:16}},
+      plugins:{legend,tooltip:{callbacks:{afterLabel:c=>c.datasetIndex===0?nameList(closed[c.dataIndex].map(p=>p.nombre||'Sin nombre')):nameList(mejDone[c.dataIndex].map(x=>`${x.p.nombre||'Sin nombre'}: ${cut(x.j.descripcion,40)}`))}}},
+      scales:{y:{beginAtZero:true,grace:'10%',ticks:intTicks,title:{display:true,text:'Terminados'}},x:{grid:{display:false}}}}}));
 
   const wi=workItems(list);
   const rsp=uniqVals(wi.map(w=>w.resp));
@@ -713,24 +762,56 @@ function renderCharts(rowsList){
         onClick:(ev,els)=>{if(els[0])open(withMods[els[0].index].id);}}}));
   }
 
-  const act=list.filter(p=>!closedP(p)).sort((a,b)=>progress(b)-progress(a));
-  const rows=[];
-  act.forEach(p=>{rows.push({p,m:null});mods(p).forEach(m=>rows.push({p,m}));});
-  $('#c4box').style.height=Math.max(280,rows.length*28+80)+'px';
-  const cut=(s,n)=>s.length>n?s.slice(0,n-2)+'…':s;
-  charts.push(new Chart($('#c4'),{type:'bar',
-    data:{labels:rows.map(r=>r.m?'↳ '+cut(r.m.nombre||'Módulo',30):cut(r.p.nombre||'Sin nombre',34)),
-      datasets:[{label:'Avance (%)',data:rows.map(r=>r.m?modProgress(r.m):progress(r.p)),
-        backgroundColor:rows.map(r=>{const c=cssv(EST[estadoOf(r.m||r.p)].v);return r.m?fade(c,.55):c;}),
-        borderRadius:4,maxBarThickness:18}]},
-    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,
-      plugins:{legend:{...legend,labels:{...legend.labels,generateLabels:()=>[...MOD_ESTADOS.map(e=>({text:e.l,fillStyle:cssv(e.v),strokeStyle:cssv(e.v),fontColor:ink,lineWidth:0})),{text:'Módulo (tono claro)',fillStyle:fade(cssv('--st-progreso'),.55),strokeStyle:'transparent',fontColor:ink,lineWidth:0}]}},
-        tooltip:{callbacks:{title:c=>fullName(rows[c[0].dataIndex].p,rows[c[0].dataIndex].m),label:c=>{const r=rows[c.dataIndex],o=r.m||r.p;return ` ${c.parsed.x}% de avance, ${EST[estadoOf(o)].l}`;}}}},
-      scales:{x:{min:0,max:100,ticks:{callback:v=>v+'%'},title:{display:true,text:'Avance (%)'}},
-        y:{grid:{display:false},ticks:{color:inkStrong,font:c=>({family:font,weight:rows[c.index]&&!rows[c.index].m?'600':'400',size:12})}}},
-      onClick:(ev,els)=>{if(els[0])open(rows[els[0].index].p.id);}}}));
+  renderAvance(list);
 }
 
+/* Avance por proyecto: desplegable proyecto → módulos → secciones */
+function avanceRows(list){return list.filter(p=>!closedP(p)).sort((a,b)=>progress(b)-progress(a)||(a.nombre||'').localeCompare(b.nombre||'','es'));}
+function avSecHTML(fases,deep){
+  const l=arr(fases);
+  if(!l.length)return `<li class="av-row av-sec${deep?' deep':''} av-none">Sin secciones</li>`;
+  return l.map(f=>{const st=SEC_L[f.estado]?f.estado:'pendiente';
+    const fechas=st==='hecha'?(f.inicio?`${fmtD(f.inicio)} – ${fmtD(f.fin||f.inicio)}`:''):(st==='curso'&&f.inicio?`Desde ${fmtD(f.inicio)}`:'');
+    return `<li class="av-row av-sec${deep?' deep':''}"><span class="av-tog-sp"></span><span class="av-name">${esc(f.nombre||'Sección')}</span><span class="pill${st!=='pendiente'?' on':''}" style="--c:var(${SEC_C[st]})">${SEC_L[st]}</span><span class="av-dates">${esc(fechas)}</span></li>`;}).join('');
+}
+function avBar(pct,c,thin){return `<span class="av-bar${thin?' thin':''}" style="--c:var(${c})"><i style="width:${pct}%"></i></span><b class="av-pct">${pct}%</b>`;}
+function avanceHTML(list){
+  const act=avanceRows(list);
+  const allOpen=act.length&&act.every(p=>S.avOpen.has(p.id));
+  let h=`<div class="panel-head"><h3>Avance por proyecto</h3>${act.length?`<button type="button" class="btn btn-sm" data-av-all>${allOpen?'Contraer todo':'Expandir todo'}</button>`:''}</div>
+    <p class="q">Proyectos en espera o en progreso. Toca un proyecto para ver sus módulos y un módulo para ver sus secciones.</p>`;
+  if(!act.length)return h+'<p class="muted-p" style="margin:24px 0">No hay proyectos en espera ni en progreso con estos filtros.</p>';
+  h+='<ul class="av" role="tree">';
+  act.forEach(p=>{
+    const ms=mods(p),open=S.avOpen.has(p.id),e=EST[estadoOf(p)],pc=progress(p);
+    const kids=ms.length||arr(p.fases).length;
+    h+=`<li class="av-row av-p${open?' open':''}" role="treeitem" aria-expanded="${kids?open:'false'}">
+      ${kids?`<button type="button" class="av-tog" data-av-p="${esc(p.id)}" aria-label="${open?'Ocultar':'Mostrar'} ${ms.length?'módulos':'secciones'} de ${esc(p.nombre||'')}">${ICON.chev}</button>`:'<span class="av-tog-sp"></span>'}
+      <button type="button" class="av-name av-click" ${kids?`data-av-p="${esc(p.id)}"`:`data-av-go="${esc(p.id)}"`} title="${esc(p.nombre||'')}">${esc(p.nombre||'Sin nombre')}<small>${esc(e.l)}${ms.length?` · ${ms.length} ${ms.length===1?'módulo':'módulos'}`:''}</small></button>
+      ${avBar(pc,isBlocked(p)?'--bad':e.v)}
+      <a class="av-open" href="#proyecto/${encodeURIComponent(p.id)}" title="Abrir proyecto" aria-label="Abrir ${esc(p.nombre||'proyecto')}">${ICON.ext}</a></li>`;
+    if(!open)return;
+    if(!ms.length){h+=avSecHTML(p.fases,false);return;}
+    ms.forEach(m=>{
+      const mk=p.id+'/'+m.id,mo=S.avModOpen.has(mk),me=EST[estadoOf(m)];
+      h+=`<li class="av-row av-m${mo?' open':''}" role="treeitem" aria-expanded="${mo}">
+        <button type="button" class="av-tog" data-av-m="${esc(mk)}" aria-label="${mo?'Ocultar':'Mostrar'} secciones de ${esc(m.nombre||'')}">${ICON.chev}</button>
+        <button type="button" class="av-name av-click" data-av-m="${esc(mk)}">${esc(m.nombre||'Módulo')}<small>${esc(me.l)}${m.fechaTentativa&&!modDone(m)?' · cierre tentativo '+esc(fmtD(m.fechaTentativa)):''}</small></button>
+        ${avBar(modProgress(m),me.v,true)}<span class="av-tog-sp"></span></li>`;
+      if(mo)h+=avSecHTML(m.fases,true);
+    });
+    if(arr(p.fases).length){
+      const gk=p.id+'/_gen',go2=S.avModOpen.has(gk),f=arr(p.fases),hd=f.filter(x=>x.estado==='hecha').length;
+      h+=`<li class="av-row av-m${go2?' open':''}" role="treeitem" aria-expanded="${go2}">
+        <button type="button" class="av-tog" data-av-m="${esc(gk)}" aria-label="${go2?'Ocultar':'Mostrar'} secciones generales">${ICON.chev}</button>
+        <button type="button" class="av-name av-click" data-av-m="${esc(gk)}">Secciones generales<small>${hd} de ${f.length} hechas</small></button>
+        ${avBar(Math.round(hd/f.length*100),'--sec-hecha',true)}<span class="av-tog-sp"></span></li>`;
+      if(go2)h+=avSecHTML(f,true);
+    }
+  });
+  return h+'</ul>';
+}
+function renderAvance(list){const b=$('#avPanel');if(b)b.innerHTML=avanceHTML(list||filtered().map(r=>r.p));}
 /* ---------- Render principal y navegación ---------- */
 function renderEmpty(){
   const any=liveRows().length;
@@ -749,6 +830,8 @@ function renderNow(){
   $('#projectView').hidden=!(loggedIn&&S.route.name==='project');
   $('#trashView').hidden=!(loggedIn&&S.route.name==='trash');
   $('#btnNew').hidden=!loggedIn;
+  $('#topTabs').hidden=!loggedIn||!!S.fatal;
+  $$('.tab').forEach(t=>{const on=S.route.name==='board'&&t.dataset.view===S.route.view;t.setAttribute('aria-selected',String(on));t.tabIndex=on||S.route.name!=='board'&&t.dataset.view===S.lastBoard?0:-1;});
   $('#genStamp').textContent='Consultado: '+new Date().toLocaleDateString('es-MX',{day:'numeric',month:'long',year:'numeric'})+', '+new Date().toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'})+' · Zubex Industrial S.A. de C.V.';
   if(S.fatal){
     $('#boardView').hidden=false;$('#kpis').innerHTML='';$('.toolbar').hidden=true;
@@ -761,7 +844,6 @@ function renderNow(){
   renderFilterOptions();
   const list=filtered();
   renderKPIs(list);
-  $$('.tab').forEach(t=>t.setAttribute('aria-selected',String(t.dataset.view===S.route.view)));
   if(S.route.view!=='indicadores')destroyCharts();
   if(!list.length)renderEmpty();
   else if(S.route.view==='tablero')renderBoard(list);
@@ -831,8 +913,8 @@ function renderProject(){
   }
   const p=r.p,ed=canEdit(r),e=EST[estadoOf(p)],pr=progress(p),closed=closedP(p),ms=mods(p),fases=arr(p.fases);
   const s=parseD(p.fechaInicio),c=parseD(p.fechaCierre),u=units(p),allDone=!closed&&u.length&&u.every(Boolean);
-  const progTxt=closed?(e.k==='mejoras'?'Proyecto terminado, con mejora en curso':'Proyecto terminado'):(u.length?`${u.filter(Boolean).length} de ${u.length} partes hechas${ms.length?` en ${ms.length} ${ms.length===1?'módulo':'módulos'}${fases.length?' y secciones generales':''}`:''}`:'Agrega módulos o secciones para medir el avance');
-  const estOpts=ESTADOS.filter(x=>x.k!=='mejoras'||closed||e.k==='mejoras');
+  const progTxt=closed?(e.k==='mejoras'?'Proyecto terminado, con mejora en curso':(e.k==='mantenimiento'?'Proyecto terminado, con mantenimiento en curso':'Proyecto terminado')):(u.length?`${u.filter(Boolean).length} de ${u.length} partes hechas${ms.length?` en ${ms.length} ${ms.length===1?'módulo':'módulos'}${fases.length?' y secciones generales':''}`:''}`:'Agrega módulos o secciones para medir el avance');
+  const estOpts=ESTADOS.filter(x=>!POST_EST.includes(x.k)||closed);
   const ft=parseD(p.fechaTentativa),tDias=ft?Math.round((ft-today())/DAY):null;
   const facts=[
     [resps(p).length>1?'Responsables':'Responsable',respText(p,'—')],
@@ -852,12 +934,19 @@ function renderProject(){
   if(mv.length)alerts.push(`<div class="alert warn"><div><b>${mv.length===1?'Un módulo tiene':`${mv.length} módulos tienen`} el cierre tentativo vencido:</b> ${mv.map(m=>`${esc(m.nombre)} (${esc(fmtD(m.fechaTentativa))})`).join(', ')}.${ed?' Ábrelo para cambiar la fecha y anotar el motivo.':''}</div></div>`);
   const jv=mejsVencidas(p);
   if(jv.length)alerts.push(`<div class="alert warn"><div><b>${jv.length===1?'Una mejora tiene':`${jv.length} mejoras tienen`} el cierre tentativo vencido:</b> ${jv.map(j=>`"${esc(cut(j.descripcion,60))}" (${esc(fmtD(j.fechaTentativa))})`).join(', ')}.${ed?' Cambia la fecha y anota el motivo, o cierra la mejora.':''}</div></div>`);
+  const kv=mantsVencidos(p);
+  if(kv.length)alerts.push(`<div class="alert warn"><div><b>${kv.length===1?'Un mantenimiento tiene':`${kv.length} mantenimientos tienen`} el cierre tentativo vencido:</b> ${kv.map(j=>`"${esc(cut(j.descripcion,60))}" (${esc(fmtD(j.fechaTentativa))})`).join(', ')}.${ed?' Cambia la fecha y anota el motivo, o cierra el mantenimiento.':''}</div></div>`);
   if(!ed&&!r.eliminado_en)alerts.push(`<div class="alert info"><div>Solo los responsables del proyecto y los administradores pueden editarlo. Tú puedes consultarlo y descargar sus archivos.</div></div>`);
 
   const notas=arr(p.notas).slice().sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||''));
   const adj=arr(p.adjuntos).slice().sort((a,b)=>(b.subidoEn||'').localeCompare(a.subidoEn||''));
   const cambios=arr(p.cambiosTentativa).slice().reverse();
-  const mej=arr(p.mejoras).slice().sort((a,b)=>(!!a.cierre-!!b.cierre)||(b.inicio||'').localeCompare(a.inicio||''));
+  const postSort=l=>l.slice().sort((a,b)=>(!!a.cierre-!!b.cierre)||(b.inicio||'').localeCompare(a.inicio||''));
+  const mej=postSort(arr(p.mejoras)),man=postSort(arr(p.mantenimientos));
+  const postBlock=(k,lst,sub)=>{const P=POST[k];return lst.length||closed?`<section class="block post-${k}">
+          <div class="block-h"><h2>${P.Varios}</h2><span>${sub}</span><span class="sp"></span>${ed&&closed?`<button type="button" class="btn btn-sm" data-act="${k==='mej'?'mejora':'mant'}">${ICON.plus}Registrar ${P.uno}</button>`:''}</div>
+          ${lst.length?`<ul class="mej-list">${lst.map(m=>postItemHTML(k,m,ed)).join('')}</ul>`:`<p class="muted-p">Sin ${P.varios} registrad${P.el==='la'?'as':'os'}.</p>`}
+        </section>`:'';};
 
   box.innerHTML=`<article class="pg">
     ${back}
@@ -884,10 +973,7 @@ function renderProject(){
           ${allDone&&ed?`<div class="done-banner"><p>Todas las secciones están hechas. ¿Cierras el proyecto? La fecha de cierre será la de la última sección terminada (${esc(fmtD(lastDoneDate(p)||todayIso()))}).</p><button type="button" class="btn btn-primary btn-sm" data-act="finish">Marcar como terminado</button></div>`:''}
         </section>
 
-        ${mej.length||closed?`<section class="block">
-          <div class="block-h"><h2>Mejoras</h2><span>Ajustes detectados después de terminar</span><span class="sp"></span>${ed&&closed?`<button type="button" class="btn btn-sm" data-act="mejora">${ICON.plus}Registrar mejora</button>`:''}</div>
-          ${mej.length?`<ul class="mej-list">${mej.map(m=>mejoraHTML(m,ed)).join('')}</ul>`:'<p class="muted-p">Sin mejoras registradas.</p>'}
-        </section>`:''}
+        ${e.k==='mantenimiento'?postBlock('mant',man,'Fallas y base de datos, después de terminar')+postBlock('mej',mej,'Algo nuevo que se agrega después de terminar'):postBlock('mej',mej,'Algo nuevo que se agrega después de terminar')+postBlock('mant',man,'Fallas y base de datos, después de terminar')}
 
         <section class="block">
           <div class="block-h"><h2>Módulos</h2><span>${ms.length?`${ms.length} ${ms.length===1?'módulo':'módulos'}; ábrelo para ver sus secciones`:'Partes del proyecto que avanzan por separado'}</span><span class="sp"></span>${ed?`<button type="button" class="btn btn-sm" data-act="addmod">${ICON.plus}Agregar módulo</button>`:''}</div>
@@ -943,15 +1029,15 @@ function tentLogHTML(o,cls){
   const l=arr(o.cambiosTentativa).slice().reverse();
   return l.length?`<ol class="tent-log ${cls||''}">${l.map(x=>`<li><b>${x.de?esc(fmtD(x.de))+' → ':''}${esc(fmtD(x.a))}</b>${x.motivo?`<span>${esc(x.motivo)}</span>`:'<span>Fecha inicial</span>'}<small>${esc(x.autorNombre||'')}${x.fecha?', '+esc(fmtDT(x.fecha)):''}</small></li>`).join('')}</ol>`:'';
 }
-function mejoraHTML(m,ed){
-  const ms=parseD(m.inicio),mc=parseD(m.cierre),late=mejTentVencida(m);
-  return `<li class="mej${m.cierre?' closed':''}">
-    <div class="mej-top"><p>${esc(m.descripcion)}</p>${ed&&!m.cierre?`<button type="button" class="btn btn-sm" data-mej-close="${esc(m.id)}">Cerrar mejora</button>`:''}</div>
-    <small>Desde ${esc(fmtD(m.inicio))}${m.cierre?`, cerrada el ${esc(fmtD(m.cierre))} (${nd(ms&&mc?ndays(ms,mc):0)})`:`, abierta${ms?', lleva '+nd(ndays(ms,today())):''}`}${m.autorNombre?'. Registró '+esc(m.autorNombre):''}</small>
+function postItemHTML(k,m,ed){
+  const P=POST[k],ms=parseD(m.inicio),mc=parseD(m.cierre),late=mejTentVencida(m);
+  return `<li class="mej ${k}${m.cierre?' closed':''}" style="--c:var(${P.v})">
+    <div class="mej-top">${k==='mant'&&MANT_T[m.tipo]?`<span class="mt-tipo t-${esc(m.tipo)}">${MANT_T[m.tipo]}</span>`:''}<p>${esc(m.descripcion)}</p>${ed&&!m.cierre?`<button type="button" class="btn btn-sm" data-post-close="${esc(m.id)}" data-kind="${k}">Cerrar ${P.uno}</button>`:''}</div>
+    <small>Desde ${esc(fmtD(m.inicio))}${m.cierre?`, ${P.cerrado} el ${esc(fmtD(m.cierre))} (${nd(ms&&mc?ndays(ms,mc):0)})`:`, ${P.abierto}${ms?', lleva '+nd(ndays(ms,today())):''}`}${m.autorNombre?'. Registró '+esc(m.autorNombre):''}</small>
     <div class="m-dates mej-dates${late?' late':''}">
       <div><span>Cierre tentativo</span><b>${m.fechaTentativa?esc(fmtD(m.fechaTentativa)):'Sin definir'}</b></div>
       <p class="m-st">${esc(tentStatus(m.fechaTentativa,m.cierre))}</p>
-      ${ed&&!m.cierre?`<button type="button" class="btn btn-sm" data-mej-tent="${esc(m.id)}">${m.fechaTentativa?'Cambiar':'Definir'} cierre tentativo</button>`:''}
+      ${ed&&!m.cierre?`<button type="button" class="btn btn-sm" data-post-tent="${esc(m.id)}" data-kind="${k}">${m.fechaTentativa?'Cambiar':'Definir'} cierre tentativo</button>`:''}
     </div>
     ${tentLogHTML(m,'m-log')}
   </li>`;
@@ -994,7 +1080,7 @@ function openProjectForm(id){
   const r=id?rowOf(id):null,p=r?r.p:null;
   const base=p?clone(p):null;
   const e0=p?estadoOf(p):'espera';
-  const estOpts=ESTADOS.filter(e=>e.k!=='mejoras'||e0==='mejoras').map(e=>[e.k,e.l]);
+  const estOpts=ESTADOS.filter(e=>!POST_EST.includes(e.k)||e0===e.k).map(e=>[e.k,e.l]);
   let rsel=p?resps(p):(S.userId&&S.team.some(t=>t.id===S.userId)?[{id:S.userId,nombre:teamName(S.userId)}]:[]);
   if(!p&&S.f.resp){const x=allPeople().find(z=>z.id===S.f.resp);if(x)rsel=[x];}
   const tent0=p?p.fechaTentativa||'':'';
@@ -1022,7 +1108,7 @@ function openProjectForm(id){
       mountPeople($('#fResps'),rsel,list=>{S.formResps=list;});
       Listas.mountCombo(f.tipo,allTipos);Listas.mountCombo(f.contactoDepto,allDeptos);
       const sync=()=>{
-        const st=f.estado.value,closing=st==='terminado'||st==='mejoras';
+        const st=f.estado.value,closing=st==='terminado'||POST_EST.includes(st);
         $('#fCierreWrap').hidden=!closing;if(closing&&!f.fechaCierre.value)f.fechaCierre.value=todayIso();
         $('#fMotivoWrap').hidden=!(p&&tent0&&f.fechaTentativa.value!==tent0);
       };
@@ -1031,7 +1117,7 @@ function openProjectForm(id){
     },
     async onSubmit(f){
       const v=k=>(f[k]?f[k].value:'').trim();
-      const est=f.estado.value,closing=est==='terminado'||est==='mejoras';
+      const est=f.estado.value,closing=est==='terminado'||POST_EST.includes(est);
       if(!v('nombre'))return modalErr('Escribe el nombre del proyecto.',f.nombre),false;
       if(v('fechaInicio')&&parseD(v('fechaInicio'))>today())return modalErr('La fecha de inicio no puede ser futura.',f.fechaInicio),false;
       if(closing&&v('fechaCierre')&&parseD(v('fechaCierre'))>today())return modalErr('La fecha de cierre no puede ser futura.',f.fechaCierre),false;
@@ -1062,7 +1148,7 @@ function openProjectForm(id){
       }
       const now=new Date().toISOString();
       const lines=k=>v(k).split('\n').map(s=>s.trim()).filter(Boolean).slice(0,40);
-      const q={id:uid('p'),estado:'espera',fases:[],modulos:[],mejoras:[],notas:[],adjuntos:[],historial:[{estado:'espera',fecha:now}],creado:now,creadoPor:S.userId||''};
+      const q={id:uid('p'),estado:'espera',fases:[],modulos:[],mejoras:[],mantenimientos:[],notas:[],adjuntos:[],historial:[{estado:'espera',fecha:now}],creado:now,creadoPor:S.userId||''};
       apply(q);
       q.fases=lines('secsInit').map(n=>({id:uid('f'),nombre:n,estado:'pendiente',inicio:'',fin:''}));
       q.modulos=lines('modsInit').map(n=>({id:uid('m'),nombre:n,responsables:[],estado:'espera',fechaInicio:'',fases:[]}));
@@ -1076,13 +1162,14 @@ function pushTent(o,nueva,mot){
   o.cambiosTentativa=arr(o.cambiosTentativa).concat(Object.assign({de:o.fechaTentativa||'',a:nueva,motivo:mot},stamp())).slice(-100);
   o.fechaTentativa=nueva;
 }
-function openTentativa(id,mid,jid){
+function openTentativa(id,mid,jid,kind){
   const r=rowOf(id);if(!r)return;const m=mid?getMod(r.p,mid):null;if(mid&&!m)return;
-  const j=jid?arr(r.p.mejoras).find(x=>x.id===jid):null;if(jid&&!j)return;
-  const o=m||j||r.p,prev=o.fechaTentativa||'',quien=m?`el módulo "${m.nombre}"`:(j?'la mejora':'el proyecto');
-  const pre=m?m.nombre+'. ':(j?`Mejora: ${cut(j.descripcion,80)}. `:'');
+  const P=POST[kind||'mej'];
+  const j=jid?postItems(r.p,P.k).find(x=>x.id===jid):null;if(jid&&!j)return;
+  const o=m||j||r.p,prev=o.fechaTentativa||'',quien=m?`el módulo "${m.nombre}"`:(j?`${P.el} ${P.uno}`:'el proyecto');
+  const pre=m?m.nombre+'. ':(j?`${P.Uno}: ${cut(j.descripcion,80)}. `:'');
   modal({
-    title:(prev?'Cambiar cierre tentativo':'Definir cierre tentativo')+(m?' del módulo':(j?' de la mejora':'')),
+    title:(prev?'Cambiar cierre tentativo':'Definir cierre tentativo')+(m?' del módulo':(j?` ${P.el==='la'?'de la':'del'} ${P.uno}`:'')),
     sub:prev?`${pre}Actual: ${fmtDL(prev)}. El motivo queda guardado en ${quien}.`:`${pre}Fecha en que se espera cerrar ${quien}. Se puede ir ajustando.`,
     ok:'Guardar fecha',
     body:`<div class="grid2">${F.date('fecha','Nueva fecha',prev||'')}<span></span>${F.area('motivo',prev?'Motivo del cambio':'Comentario (opcional)','',{max:500,ph:prev?'Ej. Se esperan datos de Calidad':'',auto:false})}</div>`,
@@ -1092,10 +1179,10 @@ function openTentativa(id,mid,jid){
       if(nueva===prev)return modalErr('Es la misma fecha que ya tiene.',f.fecha),false;
       if(prev&&!mot)return modalErr('Escribe el motivo del cambio.',f.motivo),false;
       return await mutate(id,q=>{
-        const t=mid?getMod(q,mid):(jid?arr(q.mejoras).find(x=>x.id===jid):q);if(!t)return false;
+        const t=mid?getMod(q,mid):(jid?postItems(q,P.k).find(x=>x.id===jid):q);if(!t)return false;
         if(jid&&t.cierre)return false;
         pushTent(t,nueva,mot);
-      },{toast:(prev?'Cierre tentativo actualizado':'Cierre tentativo definido')+(m?' en el módulo':(j?' en la mejora':''))});
+      },{toast:(prev?'Cierre tentativo actualizado':'Cierre tentativo definido')+(m?' en el módulo':(j?` en ${P.el} ${P.uno}`:''))});
     }
   });
 }
@@ -1233,23 +1320,26 @@ function openNote(pid){
     }
   });
 }
-function openMejora(id){
-  const r=rowOf(id);if(!r)return;const p=r.p;
-  if(!closedP(p)||!parseD(p.fechaCierre)){toast('Solo un proyecto terminado puede pasar a mejora. Primero márcalo como terminado.','info');return;}
+function openMejora(id){openPostForm(id,'mej');}
+function openMantForm(id){openPostForm(id,'mant');}
+function openPostForm(id,k){
+  const r=rowOf(id);if(!r)return;const p=r.p,P=POST[k];
+  if(!closedP(p)||!parseD(p.fechaCierre)){toast(`Solo un proyecto terminado puede pasar a ${k==='mej'?'mejora':'mantenimiento'}. Primero márcalo como terminado.`,'info');return;}
+  const sigue=k==='mej'&&estadoOf(p)==='mantenimiento'?' Seguirá en Mantenimiento mientras tenga mantenimientos abiertos.':'';
   modal({
-    title:'Registrar mejora',sub:`"${p.nombre}" se cerró el ${fmtD(p.fechaCierre)}. En el cronograma su línea cambia de color a partir de esa fecha.`,ok:'Registrar mejora',
-    body:`<div class="grid2">${F.area('descripcion','¿Qué mejora se detectó?','',{max:1000,ph:'Ej. Agregar el desglose por línea que pidió gerencia',auto:true})}${F.date('inicio','Inicio de la mejora',todayIso(),{max:todayIso()})}${F.date('tent','Cierre tentativo (opcional)','',{hint:'Se puede ir ajustando; cada cambio pide un motivo.'})}</div>`,
+    title:`Registrar ${P.uno}`,sub:`"${p.nombre}" se cerró el ${fmtD(p.fechaCierre)}. ${k==='mej'?'Una mejora es algo nuevo que se agrega al proyecto.':'Un mantenimiento corrige una falla o atiende la base de datos del proyecto.'}${sigue}`,ok:`Registrar ${P.uno}`,
+    body:`<div class="grid2">${k==='mant'?F.select('tipo','Tipo de mantenimiento',[['falla','Falla'],['bd','Base de datos']],'falla'):''}${F.area('descripcion',k==='mej'?'¿Qué mejora se detectó?':'¿Qué se va a corregir o atender?','',{max:1000,ph:k==='mej'?'Ej. Agregar el desglose por línea que pidió gerencia':'Ej. El reporte semanal no trae los datos de la planta 2',auto:true})}${F.date('inicio',`Inicio ${P.el==='la'?'de la':'del'} ${P.uno}`,todayIso(),{max:todayIso()})}${F.date('tent','Cierre tentativo (opcional)','',{hint:'Se puede ir ajustando; cada cambio pide un motivo.'})}</div>`,
     onOpen(f){f.inicio.min=p.fechaCierre;const sm=()=>{f.tent.min=f.inicio.value||todayIso();};f.inicio.addEventListener('change',sm);sm();},
     async onSubmit(f){
       const desc=f.descripcion.value.trim(),ini=f.inicio.value||todayIso();
-      if(!desc)return modalErr('Describe la mejora que se detectó.',f.descripcion),false;
-      if(parseD(ini)<parseD(p.fechaCierre))return modalErr(`La mejora no puede iniciar antes del cierre del proyecto (${fmtD(p.fechaCierre)}).`,f.inicio),false;
+      if(!desc)return modalErr(k==='mej'?'Describe la mejora que se detectó.':'Describe qué se va a corregir o atender.',f.descripcion),false;
+      if(parseD(ini)<parseD(p.fechaCierre))return modalErr(`${P.el==='la'?'La':'El'} ${P.uno} no puede iniciar antes del cierre del proyecto (${fmtD(p.fechaCierre)}).`,f.inicio),false;
       if(parseD(ini)>today())return modalErr('La fecha de inicio no puede ser futura.',f.inicio),false;
       const tent=f.tent.value;
-      if(tent&&parseD(tent)<parseD(ini))return modalErr('El cierre tentativo no puede ser antes del inicio de la mejora.',f.tent),false;
-      const mj=Object.assign({id:uid('j'),descripcion:desc,inicio:ini,cierre:''},stamp());
+      if(tent&&parseD(tent)<parseD(ini))return modalErr(`El cierre tentativo no puede ser antes del inicio ${P.el==='la'?'de la':'del'} ${P.uno}.`,f.tent),false;
+      const mj=Object.assign({id:uid(P.pref),descripcion:desc,inicio:ini,cierre:''},k==='mant'?{tipo:f.tipo.value==='bd'?'bd':'falla'}:{},stamp());
       if(tent)pushTent(mj,tent,'');
-      return await mutate(id,q=>{q.mejoras=arr(q.mejoras).concat(mj);if(estadoOf(q)!=='mejoras')setEstado(q,'mejoras');},{toast:'Mejora registrada'});
+      return await mutate(id,q=>{q[P.key]=arr(q[P.key]).concat(mj);setEstado(q,postEstado(q));},{toast:`${P.Uno} ${P.registrado}`});
     }
   });
 }
@@ -1274,6 +1364,7 @@ function openPassword(){
 async function moveTo(id,est){
   const r=rowOf(id);if(!r||estadoOf(r.p)===est)return;
   if(est==='mejoras'){openMejora(id);return;}
+  if(est==='mantenimiento'){openMantForm(id);return;}
   await mutate(id,q=>setEstado(q,est),{toast:est==='terminado'?'Proyecto terminado':`Estado cambiado a ${EST[est].l}`});
 }
 
@@ -1330,6 +1421,7 @@ function bindProject(){
       else if(a==='note')openNote(id);
       else if(a==='attach')openAdjuntar(id);
       else if(a==='mejora')openMejora(id);
+      else if(a==='mant')openMantForm(id);
       else if(a==='addmod')openModuleForm(id);
       else if(a==='hist')openHistorial(id);
       else if(a==='restore'){if(await setTrash(id,false))render();}
@@ -1346,7 +1438,7 @@ function bindProject(){
     }
     const me=t.closest('[data-mod-edit]');if(me){e.preventDefault();openModuleForm(id,me.dataset.modEdit);return;}
     const mt=t.closest('[data-mod-tent]');if(mt){openTentativa(id,mt.dataset.modTent);return;}
-    const jt=t.closest('[data-mej-tent]');if(jt){openTentativa(id,'',jt.dataset.mejTent);return;}
+    const jt=t.closest('[data-post-tent]');if(jt){openTentativa(id,'',jt.dataset.postTent,jt.dataset.kind);return;}
     const sa=t.closest('[data-sec-add]');if(sa){e.preventDefault();openSectionForm(id,sa.dataset.secAdd);return;}
     const se=t.closest('[data-sec-edit]');if(se){openSectionForm(id,se.dataset.scope,se.dataset.secEdit);return;}
     const sc=t.closest('[data-sec-cycle]');if(sc){
@@ -1355,10 +1447,10 @@ function bindProject(){
       const next=SEC_NEXT[SEC_L[x.estado]?x.estado:'pendiente'];
       mutate(id,q=>setSecState(q,scope,sid,next),{toast:`Sección "${x.nombre}": ${SEC_L[next]}`});return;
     }
-    const mc=t.closest('[data-mej-close]');if(mc){
-      if(!await confirmAsk('¿Cerrar esta mejora? Si no quedan otras abiertas, el proyecto vuelve a Terminado.','Cerrar mejora'))return;
-      const jid=mc.dataset.mejClose;
-      mutate(id,p=>{const j=arr(p.mejoras).find(x=>x.id===jid);if(!j)return false;j.cierre=todayIso();if(estadoOf(p)==='mejoras'&&!openMej(p).length)setEstado(p,'terminado');},{toast:'Mejora cerrada'});return;
+    const mc=t.closest('[data-post-close]');if(mc){
+      const k=mc.dataset.kind==='mant'?'mant':'mej',P=POST[k],jid=mc.dataset.postClose;
+      if(!await confirmAsk(`¿Cerrar ${k==='mej'?'esta mejora':'este mantenimiento'}? Si no quedan mejoras ni mantenimientos abiertos, el proyecto vuelve a Terminado.`,`Cerrar ${P.uno}`))return;
+      mutate(id,p=>{const j=postItems(p,k).find(x=>x.id===jid);if(!j||j.cierre)return false;j.cierre=todayIso();if(POST_EST.includes(estadoOf(p)))setEstado(p,postEstado(p));},{toast:`${P.Uno} ${P.cerrado}`});return;
     }
     const nd2=t.closest('[data-note-del]');if(nd2){
       if(!await confirmAsk('¿Eliminar esta nota de la bitácora?','Eliminar nota',{danger:true}))return;
@@ -1413,16 +1505,17 @@ function exportContext(list){
     'Inicio':p.fechaInicio||'','Cierre tentativo':p.fechaTentativa||'','Cierre':closedP(p)?(p.fechaCierre||''):'',
     'Módulos':mods(p).length,'Situación':situ(r),'Bloqueo':isBlocked(p)?[p.bloqueo.motivo,p.bloqueo.espera&&('esperando a '+p.bloqueo.espera)].filter(Boolean).join(', '):'',
     'Última actividad':r.actualizado_en?iso(new Date(r.actualizado_en)):''};});
-  const modulos=[],secciones=[],mejoras=[];
+  const modulos=[],secciones=[],mejoras=[],mantenimientos=[];
   list.forEach(r=>{const p=r.p;
     mods(p).forEach(m=>modulos.push({'Proyecto':p.nombre||'','Módulo':m.nombre||'','Estado':EST[estadoOf(m)].l,'Responsables':respText(m)||respText(p,SIN_RESP),'Avance (%)':modProgress(m),'Inicio':m.fechaInicio||'','Cierre tentativo':m.fechaTentativa||'','Cierre':modDone(m)?(m.fechaCierre||''):'','Situación':modTentVencida(p,m)?'Cierre tentativo vencido':''}));
     arr(p.mejoras).forEach(j=>mejoras.push({'Proyecto':p.nombre||'','Mejora':j.descripcion||'','Inicio':j.inicio||'','Cierre tentativo':j.fechaTentativa||'','Cierre':j.cierre||'','Situación':j.cierre?tentStatus(j.fechaTentativa,j.cierre):(mejTentVencida(j)?'Cierre tentativo vencido':'Abierta')}));
+    arr(p.mantenimientos).forEach(j=>mantenimientos.push({'Proyecto':p.nombre||'','Tipo':MANT_T[j.tipo]||'','Mantenimiento':j.descripcion||'','Inicio':j.inicio||'','Cierre tentativo':j.fechaTentativa||'','Cierre':j.cierre||'','Situación':j.cierre?tentStatus(j.fechaTentativa,j.cierre):(mejTentVencida(j)?'Cierre tentativo vencido':'Abierto')}));
     const push=(f,mod)=>secciones.push({'Proyecto':p.nombre||'','Módulo':mod||'(general)','Sección':f.nombre||'','Estado':SEC_L[f.estado]||'Pendiente','Inicio':f.inicio||'','Terminó':f.fin||''});
     arr(p.fases).forEach(f=>push(f,''));mods(p).forEach(m=>arr(m.fases).forEach(f=>push(f,m.nombre)));
   });
-  const kp=$$('#kpis .kpi').map(k=>({t:k.querySelector('h2').textContent,v:k.querySelector('.val').textContent}));
+  const kp=$$('#kpis .kpi').map(k=>({t:k.dataset.full||k.querySelector('h2').textContent,v:k.querySelector('.val').textContent}));
   return {titulo:'Tablero de proyectos — Equipo ERP',subtitulo:filtros.length?filtros.join(' · '):'Todos los proyectos',
-    generado:new Date(),proyectos,modulos,secciones,mejoras,kpis:kp,nota:$('#methodNote').textContent};
+    generado:new Date(),proyectos,modulos,secciones,mejoras,mantenimientos,kpis:kp,nota:$('#methodNote').textContent};
 }
 async function exportExcel(){
   try{toast('Preparando el Excel…','info');await TableroExport.excel(exportContext(filtered()));toast('Excel descargado');}
@@ -1441,8 +1534,9 @@ function printProject(id){
     tablas:[
       {titulo:'Módulos',filas:mods(p).map(m=>({'Módulo':m.nombre,'Estado':EST[estadoOf(m)].l,'Responsables':respText(m)||respText(p,SIN_RESP),'Avance':modProgress(m)+'%','Inicio':fmtD(m.fechaInicio),'Cierre tentativo':m.fechaTentativa?fmtD(m.fechaTentativa):'','Cierre':modDone(m)?fmtD(m.fechaCierre):''}))},
       {titulo:'Secciones',filas:secs(p.fases,'').concat(...mods(p).map(m=>secs(m.fases,m.nombre)))},
-      {titulo:'Cambios del cierre tentativo',filas:arr(p.cambiosTentativa).map(x=>({'De':'Proyecto',...x})).concat(...mods(p).map(m=>arr(m.cambiosTentativa).map(x=>({'De':'Módulo '+m.nombre,...x}))),...arr(p.mejoras).map(j=>arr(j.cambiosTentativa).map(x=>({'De':'Mejora '+cut(j.descripcion,40),...x})))).sort((a,b)=>(a.fecha||'').localeCompare(b.fecha||'')).map(x=>({'Dónde':x['De'],'De':x.de?fmtD(x.de):'—','A':fmtD(x.a),'Motivo':x.motivo||'Fecha inicial','Quién':x.autorNombre||'','Cuándo':x.fecha?fmtDT(x.fecha):''}))},
+      {titulo:'Cambios del cierre tentativo',filas:arr(p.cambiosTentativa).map(x=>({'De':'Proyecto',...x})).concat(...mods(p).map(m=>arr(m.cambiosTentativa).map(x=>({'De':'Módulo '+m.nombre,...x}))),...arr(p.mejoras).map(j=>arr(j.cambiosTentativa).map(x=>({'De':'Mejora '+cut(j.descripcion,40),...x}))),...arr(p.mantenimientos).map(j=>arr(j.cambiosTentativa).map(x=>({'De':'Mantenimiento '+cut(j.descripcion,40),...x})))).sort((a,b)=>(a.fecha||'').localeCompare(b.fecha||'')).map(x=>({'Dónde':x['De'],'De':x.de?fmtD(x.de):'—','A':fmtD(x.a),'Motivo':x.motivo||'Fecha inicial','Quién':x.autorNombre||'','Cuándo':x.fecha?fmtDT(x.fecha):''}))},
       {titulo:'Mejoras',filas:arr(p.mejoras).map(m=>({'Mejora':m.descripcion,'Inicio':fmtD(m.inicio),'Cierre tentativo':m.fechaTentativa?fmtD(m.fechaTentativa):'','Cierre':m.cierre?fmtD(m.cierre):'Abierta','Situación':tentStatus(m.fechaTentativa,m.cierre)}))},
+      {titulo:'Mantenimientos',filas:arr(p.mantenimientos).map(m=>({'Tipo':MANT_T[m.tipo]||'','Mantenimiento':m.descripcion,'Inicio':fmtD(m.inicio),'Cierre tentativo':m.fechaTentativa?fmtD(m.fechaTentativa):'','Cierre':m.cierre?fmtD(m.cierre):'Abierto','Situación':tentStatus(m.fechaTentativa,m.cierre)}))},
       {titulo:'Bitácora',filas:arr(p.notas).slice().sort((a,b)=>(b.fecha||'').localeCompare(a.fecha||'')).map(n=>({'Fecha':fmtDT(n.fecha),'Quién':n.autorNombre||'','Nota':n.texto}))},
       {titulo:'Adjuntos',filas:arr(p.adjuntos).map(a=>({'Archivo':a.nombre,'Tamaño':fmtSize(a.tamano),'Subido':fmtDT(a.subidoEn),'Quién':a.autorNombre||''}))}
     ],
@@ -1635,6 +1729,18 @@ function bindLogin(){
 function bind(){
   bindModal();bindProject();bindTrash();bindUsers();bindLogin();
   $$('.tab').forEach(t=>t.addEventListener('click',()=>go(t.dataset.view)));
+  $('#topTabs').addEventListener('keydown',e=>{
+    if(e.key!=='ArrowRight'&&e.key!=='ArrowLeft')return;
+    const l=$$('.tab'),i=l.indexOf(document.activeElement);if(i<0)return;
+    const n=l[(i+(e.key==='ArrowRight'?1:l.length-1))%l.length];n.focus();e.preventDefault();
+  });
+  // Barra superior: se hace compacta al bajar (con margen para que no parpadee en el límite)
+  const top=$('.top');let compact=false,tick=false;
+  const onScroll=()=>{tick=false;const y=window.scrollY||0;
+    if(!compact&&y>64){compact=true;top.classList.add('compact');}
+    else if(compact&&y<8){compact=false;top.classList.remove('compact');}};
+  window.addEventListener('scroll',()=>{if(!tick){tick=true;requestAnimationFrame(onScroll);}},{passive:true});
+  onScroll();
   $('#fQ').addEventListener('input',e=>{S.f.q=e.target.value;render();});
   $('#fResp').addEventListener('change',e=>{S.f.resp=e.target.value;render();});
   $('#fTipo').addEventListener('change',e=>{S.f.tipo=e.target.value;render();});
@@ -1653,6 +1759,16 @@ function bind(){
   view.addEventListener('click',e=>{
     if(e.target.id==='emptyNew')openProjectForm();
     if(e.target.id==='clrF'){S.f={q:'',resp:'',tipo:'',depto:'',sit:''};$('#fQ').value='';render();}
+    const avp=e.target.closest('[data-av-p]');
+    if(avp){const k=avp.dataset.avP;if(S.avOpen.has(k))S.avOpen.delete(k);else S.avOpen.add(k);renderAvance();return;}
+    const avm=e.target.closest('[data-av-m]');
+    if(avm){const k=avm.dataset.avM;if(S.avModOpen.has(k))S.avModOpen.delete(k);else S.avModOpen.add(k);renderAvance();return;}
+    const avg=e.target.closest('[data-av-go]');if(avg){go('proyecto/'+avg.dataset.avGo);return;}
+    if(e.target.closest('[data-av-all]')){
+      const ids=avanceRows(filtered().map(r=>r.p)).filter(p=>mods(p).length||arr(p.fases).length).map(p=>p.id);
+      if(ids.length&&ids.every(id=>S.avOpen.has(id))){S.avOpen.clear();S.avModOpen.clear();}else ids.forEach(id=>S.avOpen.add(id));
+      renderAvance();return;
+    }
     const tg=e.target.closest('[data-tog]');
     if(tg){const set=tg.dataset.kind==='p'?S.tlOpen:S.tlModOpen,k=tg.dataset.tog;if(set.has(k))set.delete(k);else set.add(k);render();return;}
     if(e.target.id==='tlAll'){

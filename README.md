@@ -46,6 +46,7 @@ La versión aparece al pie del tablero y en la pantalla de inicio de sesión. Si
 
 | Versión | Cambios |
 |---|---|
+| 2.3.0 | Columna y KPI de Mantenimiento (fallas y base de datos); KPI agrupados; barra superior fija y compacta con las pestañas; filtros arriba de los KPI; gráfica de proyectos y mejoras por mes; avance desplegable por proyecto, módulo y sección |
 | 2.2.0 | KPI "Mejoras terminadas este mes" (reemplaza Duración promedio); cierre tentativo con motivo en las mejoras; fecha tentativa de cada módulo en las tarjetas; historial de cambios en un botón |
 | 2.1.0 | Los módulos tienen cierre tentativo (con motivo en cada cambio) y fecha de cierre; un módulo con cierre tentativo vencido cuenta en "Requieren atención" |
 | 2.0.2 | El aviso de "Falta configuración" (config.js sin datos) vuelve a mostrarse en pantalla |

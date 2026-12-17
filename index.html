@@ -6,16 +6,16 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; base-uri 'self'; form-action 'self'; object-src 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="robots" content="noindex, nofollow">
-<meta name="app-version" content="2.2.0">
+<meta name="app-version" content="2.3.0">
 <title>Tablero de proyectos — Equipo ERP</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=2.2.0">
+<link rel="stylesheet" href="styles.css?v=2.3.0">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
-<script src="tema.js?v=2.2.0"></script>
-<script src="config.js?v=2.2.0"></script>
+<script src="tema.js?v=2.3.0"></script>
+<script src="config.js?v=2.3.0"></script>
 </head>
 <body>
 
@@ -63,12 +63,17 @@
       <img class="logo" src="assets/zubex-logo-blanco.svg" alt="Zubex Industrial" height="54">
       <span class="brand-txt"><span class="brand-t">Tablero de proyectos</span><span class="brand-s">Equipo ERP</span></span>
     </a>
+    <nav class="tabs" id="topTabs" role="tablist" aria-label="Vistas" hidden>
+      <button class="tab" role="tab" data-view="tablero" type="button">Tablero</button>
+      <button class="tab" role="tab" data-view="cronograma" type="button">Cronograma</button>
+      <button class="tab" role="tab" data-view="indicadores" type="button">Indicadores</button>
+    </nav>
     <div class="top-actions">
       <button class="user-btn" id="userBtn" type="button" aria-haspopup="menu" aria-expanded="false" hidden>
         <span class="avatar" id="userIni" aria-hidden="true"></span><span id="userName"></span>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
       </button>
-      <button class="btn btn-light" id="btnNew" type="button" hidden>Nuevo proyecto</button>
+      <button class="btn btn-light" id="btnNew" type="button" aria-label="Nuevo proyecto" hidden><svg class="bn-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="bn-txt">Nuevo proyecto</span></button>
     </div>
   </div>
 </header>
@@ -78,14 +83,8 @@
 
   <!-- Tablero, cronograma e indicadores -->
   <section id="boardView" hidden>
-    <section class="kpis" id="kpis" aria-label="Resumen"></section>
     <div class="toolbar">
-      <div class="tabs" role="tablist" aria-label="Vistas">
-        <button class="tab" role="tab" data-view="tablero" type="button">Tablero</button>
-        <button class="tab" role="tab" data-view="cronograma" type="button">Cronograma</button>
-        <button class="tab" role="tab" data-view="indicadores" type="button">Indicadores</button>
-      </div>
-      <div class="filters">
+      <div class="filters" role="search" aria-label="Filtros">
         <label class="sr" for="fQ">Buscar proyecto</label>
         <input class="field-sm" id="fQ" type="search" placeholder="Buscar">
         <label class="sr" for="fResp">Responsable</label>
@@ -105,6 +104,7 @@
         <button class="btn btn-sm" id="btnExport" type="button" aria-haspopup="menu" aria-expanded="false">Exportar</button>
       </div>
     </div>
+    <section class="kpis" id="kpis" aria-label="Resumen"></section>
     <section id="view"></section>
   </section>
 
@@ -115,7 +115,7 @@
   <section id="trashView" hidden></section>
 
   <footer class="method">
-    <p id="methodNote"><b>Nota metodológica.</b> Fuente: proyectos capturados por el equipo en este tablero (Supabase), sin los que están en la papelera. Avance = secciones hechas entre secciones totales, sumando las secciones generales y las de cada módulo; un módulo sin secciones cuenta como una parte, hecha al terminarse. Un proyecto terminado o en mejora cuenta 100%. Fechas: el inicio y el cierre se ponen solos al avanzar; el cierre tentativo (del proyecto, de cada módulo y de cada mejora) lo define el equipo y cada cambio guarda su motivo. "Mejoras terminadas este mes" cuenta las mejoras cerradas en el mes; "a tiempo" = cerradas en o antes de su cierre tentativo. "Requieren atención" = proyectos bloqueados, con algún cierre tentativo vencido (proyecto, módulo o mejora abierta) o sin movimiento (en progreso o con mejora abierta, sin cambios en <span data-dias></span> días o más); cada proyecto cuenta una vez. La carga por responsable cuenta cada módulo por separado. Los filtros de arriba aplican a todo.</p>
+    <p id="methodNote"><b>Nota metodológica.</b> Fuente: proyectos capturados por el equipo en este tablero (Supabase), sin los que están en la papelera. Avance = secciones hechas entre secciones totales, sumando las secciones generales y las de cada módulo; un módulo sin secciones cuenta como una parte, hecha al terminarse. Un proyecto terminado, en mejora o en mantenimiento cuenta 100%. Fechas: el inicio y el cierre se ponen solos al avanzar; el cierre tentativo (del proyecto, de cada módulo, de cada mejora y de cada mantenimiento) lo define el equipo y cada cambio guarda su motivo. Mejora = algo nuevo que se agrega a un proyecto terminado; mantenimiento = corregir una falla o atender la base de datos de un proyecto terminado; si un proyecto tiene ambos abiertos, aparece en Mantenimiento. "Terminados del mes" cuenta lo que se cerró en el mes en curso; "a tiempo" = cerrado en o antes de su cierre tentativo. "Requieren atención" = proyectos bloqueados, con algún cierre tentativo vencido (proyecto, módulo, mejora o mantenimiento abiertos) o sin movimiento (en progreso o con mejora o mantenimiento abiertos, sin cambios en <span data-dias></span> días o más); cada proyecto cuenta una vez. La carga por responsable cuenta cada módulo por separado. Los filtros de arriba aplican a todo.</p>
     <p id="genStamp"></p>
     <p class="ver" data-ver></p>
   </footer>
@@ -223,9 +223,9 @@
   </section>
 </dialog>
 
-<script src="listas.js?v=2.2.0"></script>
-<script src="canasta.js?v=2.2.0"></script>
-<script src="exportar.js?v=2.2.0"></script>
-<script src="app.js?v=2.2.0"></script>
+<script src="listas.js?v=2.3.0"></script>
+<script src="canasta.js?v=2.3.0"></script>
+<script src="exportar.js?v=2.3.0"></script>
+<script src="app.js?v=2.3.0"></script>
 </body>
 </html>
